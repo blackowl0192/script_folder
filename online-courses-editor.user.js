@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.0.0
+// @version      1.0.1
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://yourcourse.shop/wp-admin/*
 // @match        https://yourcourse.shop/wp-login.php*
@@ -15,6 +15,8 @@
 // @match        https://educationwebs.com/wp-login.php*
 // @match        https://easycourses.pro/wp-admin/*
 // @match        https://easycourses.pro/wp-login.php*
+// @match        https://boostprofy.com/wp-admin/*
+// @match        https://boostprofy.com/wp-login.php*
 // @updateURL    https://raw.githubusercontent.com/blackowl0192/script_folder/main/online-courses-editor.user.js
 // @downloadURL  https://raw.githubusercontent.com/blackowl0192/script_folder/main/online-courses-editor.user.js
 // @run-at       document-idle
@@ -37,7 +39,7 @@
  */
 (() => {
   'use strict';
-  const hosts=new Set(['yourcourse.shop','yourlibrarium.com','learnmarket.net','bestseminar.net','educationwebs.com','easycourses.pro']);
+  const hosts=new Set(['yourcourse.shop','yourlibrarium.com','learnmarket.net','bestseminar.net','educationwebs.com','easycourses.pro','boostprofy.com']);
   if(location.protocol!=='https:'||!hosts.has(location.hostname)||
     !(location.pathname.startsWith('/wp-admin/')||location.pathname==='/wp-login.php'))return;
   if(document.getElementById('yc-unified-manager'))return;
@@ -160,7 +162,7 @@
   'use strict';
   const ORIGIN = location.origin;
   const SUPPORTED_HOSTS = new Set(['yourcourse.shop','yourlibrarium.com','learnmarket.net',
-    'bestseminar.net','educationwebs.com','easycourses.pro']);
+    'bestseminar.net','educationwebs.com','easycourses.pro','boostprofy.com']);
   if(location.protocol!=='https:'||!SUPPORTED_HOSTS.has(location.hostname))return;
   // Keep original yourcourse.shop keys so upgrading from 1.1.5 does not erase queues.
   // GM storage is shared across @match sites; other domains MUST use namespaced keys.
