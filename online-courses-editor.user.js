@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.2.0
+// @version      1.3.0
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -916,7 +916,7 @@
     course:{name:'courses-template.xlsx',rows:[['Title','Course URL','Description','Regular Price','img'],['Пример курса по маркетингу',`${ORIGIN}/wp-admin/admin.php?page=create-course&course_id=123`,'<p>HTML-описание курса.</p><ul><li>Пункт 1</li></ul>','19.99','46020317267655'],['Можно указать просто ID','124','','24,50 €',''],['Или slug курса','primer-kursa','','','']]},
     tutor:{name:'tutors-template.xlsx',rows:[['url_edit','login','name','bio','img'],[`${ORIGIN}/wp-admin/user-edit.php?user_id=45`,'ivan_petrov','Иван Петров','<p>Краткая биография преподавателя.</p>','46020317267655']]},
     enroll:{name:'enrollments-template.xlsx',rows:[['Course Title'],['Digital Marketing Basics'],['Photoshop for Beginners'],['Excel: from Zero to Pro']],
-      help:[['Как заполнить шаблон Enrollments'],['1. На первом листе в столбце A — точные названия курсов, как на сайте, по одному в строке.'],['2. Заголовок Course Title в первой строке можно оставить: он пропускается.'],['3. Студентов указывать не нужно: скрипт сам выберет случайно 20–60 студентов из списка сайта.'],['4. Одинаковые названия по умолчанию пропускаются.'],['5. Этот лист скрипт не читает, его можно удалить.']]}
+      help:[['Как заполнить шаблон Enrollments'],['1. На первом листе в столбце A — точные названия курсов, как на сайте, по одному в строке.'],['2. Заголовок Course Title в первой строке можно оставить: он пропускается.'],['3. Студентов указывать не нужно: скрипт сам выберет студентов из списка сайта; сколько — задаётся диапазоном «от–до» в панели (по умолчанию 20–60).'],['4. Одинаковые названия по умолчанию пропускаются.'],['5. Этот лист скрипт не читает, его можно удалить.']]}
   };
   function downloadTemplate(kind){
     try{
@@ -1716,7 +1716,7 @@
     пример в репозитории: templates/enrollments-template.xlsx). Студенты в файле не нужны.
   - Файл можно загрузить на любой странице wp-admin, запуск — только на странице Tutor LMS Enrollments.
   - На каждой странице списка (обычно 10 строк) нажимает «Name»,
-    затем стрелку вправо, пока не выбрано 20–60 человек.
+    затем стрелку вправо, пока не выбрано нужное число (диапазон в «Импорт Excel»).
     На последней странице снимает лишние галочки при необходимости.
   - Перед Add проверяет отмеченные строки. При несовпадении
     счётчиков останавливается без Enroll Now.
@@ -1752,8 +1752,35 @@
   };
   const initial = () => ({
     titles: [], fileName: '', index: 0, done: [], status: 'idle', phase: 'idle',
-    test: false, target: 0, selected: 0, log: [], manualReason: ''
+    test: false, target: 0, selected: 0, log: [], manualReason: '', existing: null
   });
+  // Диапазон студентов на курс и учёт текущего счётчика: хранятся для сайта, а не только во вкладке.
+  const RANGE_KEY = 'yc.enroll.range.v1';
+  function loadRange() {
+    let r = {}; try { r = JSON.parse(localStorage.getItem(RANGE_KEY) || '{}'); } catch {}
+    const min = Number.isInteger(r.min) ? r.min : 20, max = Number.isInteger(r.max) ? r.max : 60;
+    return { min, max, useCounter: r.useCounter !== false };
+  }
+  let range = loadRange();
+  function saveRange(min, max, useCounter) {
+    min = Math.round(Number(min)); max = Math.round(Number(max));
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min < 1 || max > 500 || min > max) throw new Error('Диапазон студентов: от 1 до 500, «от» не больше «до».');
+    range = { min, max, useCounter: !!useCounter };
+    localStorage.setItem(RANGE_KEY, JSON.stringify(range));
+    return range;
+  }
+  // Счётчик студентов курса: <div><svg …иконка пользователя…><span>58</span></div>.
+  const USER_ICON = 'M10.0001 4.90384';
+  function courseStudentCounter(scope = document, unique = false) {
+    const found = [];
+    for (const path of SA(`svg path[d^="${USER_ICON}"]`, scope)) {
+      const box = path.closest('svg')?.parentElement;
+      if (!box || !visible(box)) continue;
+      const span = Array.from(box.children).find(el => el.tagName === 'SPAN' && /^\s*\d{1,6}\s*$/.test(el.textContent || ''));
+      if (span) { if (!unique) return Number(span.textContent.trim()); found.push(Number(span.textContent.trim())); }
+    }
+    return found.length === 1 ? found[0] : null;
+  }
   let state;
   try { state = Object.assign(initial(), JSON.parse(sessionStorage.getItem(KEY) || '{}')); }
   catch { state = initial(); }
@@ -1983,6 +2010,7 @@
       const btn = buttons[0];
       const card = courseCardFor(btn, name);
       if (card) hoverLikeMouse(card);
+      state.existing = card ? courseStudentCounter(card) : null; save();
       await delay(180, id);
       const liveButton = courseSelectButtons().find(b => b === btn || (card && card.contains(b)));
       if (!liveButton || !visible(liveButton)) throw new Error('Кнопка Select не появилась после наведения на цену.');
@@ -2054,10 +2082,11 @@
       boxes.find(box => norm(labelForCheckbox(box)?.textContent) === 'name' ||
         !!labelForCheckbox(box)?.querySelector('[title="Name"]')) || null;
   }
-  function studentCheckBoxes(scope) {
+  function studentCheckBoxes(scope, includeDisabled = false) {
     const nameBox = nameCheckbox(scope);
+    const shown = box => box.isConnected && (visible(box) || visible(labelForCheckbox(box)) || visible(box.closest('tr, [role="row"], [data-row-key]')));
     const boxes = SA('input[type="checkbox"]', scope).filter(box => {
-      if (!usableCheckbox(box) || box === nameBox) return false;
+      if (!(includeDisabled ? shown(box) : usableCheckbox(box)) || box === nameBox) return false;
       if (box.closest('thead, [role="columnheader"], header')) return false;
       const description = norm(box.getAttribute('aria-label') || box.getAttribute('label'));
       if (/^(name|select all|all|выбрать всех)$/.test(description)) return false;
@@ -2113,6 +2142,27 @@
   }
   // Для выбора студентов ориентируемся на отдельные чекбоксы в видимых строках,
   // а не на состояние одного общего чекбокса, которое может быть промежуточным.
+  // Подпись страницы по всем строкам, включая недоступные: так видно, что страница сменилась,
+  // даже если на ней нет ни одного студента, которого можно выбрать.
+  function pageSignature(scope) {
+    return studentCheckBoxes(scope, true).map(studentKey).join('|');
+  }
+  // Страница со смешанным состоянием (часть уже отмечена или недоступна): отмечаем по одному, без Name.
+  async function chooseIndividually(scope, chosenKeys, id) {
+    for (const key of chosenKeys) {
+      await checkpoint(id);
+      const live = pageSelection(addStudentsDialog() || scope);
+      const index = live.keys.indexOf(key);
+      if (index < 0) throw new Error('Студент исчез из списка до выбора.');
+      setCheckbox(live.rows[index], true, `выбрать студента ${key.slice(0,40)}`);
+      await delay(70, id);
+    }
+    const verified = pageSelection(addStudentsDialog() || scope);
+    for (const key of chosenKeys) {
+      const index = verified.keys.indexOf(key);
+      if (index < 0 || !verified.rows[index].checked) throw new Error('Состояние галочек после выбора не совпадает с планом.');
+    }
+  }
   function pageSelection(scope) {
     const rows = studentCheckBoxes(scope);
     const keys = rows.map(studentKey);
@@ -2140,7 +2190,7 @@
     if (afterAll.rows.some(box => !box.checked)) {
       throw new Error('Name не выбрала все видимые строки; возможно, сайт изменил механизм массового выбора.');
     }
-    // Последняя страница: снимаем лишние галочки, чтобы итог был РОВНО 20–60.
+    // Последняя страница: снимаем лишние галочки, чтобы итог был ровно равен цели.
     for (const key of afterAll.keys) {
       await checkpoint(id);
       if (!chosenKeys.has(key)) {
@@ -2168,38 +2218,49 @@
     state.phase = 'student_dialog'; save();
     const opener = await waitFor(() => dataButton('add-students', 'button'), id, 14000);
     if (!opener) throw new Error('Не найдена кнопка Add Students.');
+    // Если на карточке поиска счётчика не было, берём единственный счётчик выбранного курса в форме.
+    if (state.existing == null) { state.existing = courseStudentCounter(document, true); save(); }
     click(opener, 'Add Students');
     let scope = await waitFor(addStudentsDialog, id, 13000);
     if (!scope) throw new Error('Не открылось окно выбора студентов.');
     state.phase = 'select_students';
-    state.target = rand(20, 60);
+    const goal = rand(range.min, range.max);
+    state.target = goal;
+    if (range.useCounter) {
+      if (state.existing == null) log(`Счётчик студентов курса не найден — добавляю ${goal} без учёта текущих.`);
+      else state.target = goal - state.existing;
+    }
     state.selected = 0; save(); render();
-    log(`Для курса выбрано случайное количество: ${state.target} студентов.`);
+    log(`Цель для курса: ${goal} студентов (диапазон ${range.min}–${range.max})${range.useCounter && state.existing != null ? `, уже на курсе ${state.existing} → добавить ${Math.max(0, state.target)}` : ''}.`);
+    if (state.target <= 0) return 'enough';
     const selectedKeys = new Set();
-    let pages = 0;
+    let pages = 0, skippedPages = 0;
     while (selectedKeys.size < state.target) {
       await checkpoint(id);
       scope = addStudentsDialog() || scope;
       const {rows, keys} = pageSelection(scope);
-      if (!rows.length) throw new Error('Не найдены строки студентов — нужен HTML таблицы выбора.');
-      if (keys.some(key => selectedKeys.has(key))) {
-        throw new Error('Следующая страница повторяет уже выбранных студентов; повторный выбор заблокирован.');
-      }
+      const allCount = studentCheckBoxes(scope, true).length;
+      if (!allCount) throw new Error('Не найдены строки студентов — нужен HTML таблицы выбора.');
+      // Доступны только незанятые строки: не отмеченные ранее и не выбранные на прошлых страницах.
+      const avail = keys.filter((key, i) => !rows[i].checked && !selectedKeys.has(key));
       const remaining = state.target - selectedKeys.size;
-      const count = Math.min(remaining, rows.length);
-      const chosen = new Set(shuffle(keys).slice(0, count));
-      await choosePageStudents(scope, chosen, id);
-      for (const key of chosen) selectedKeys.add(key);
-      state.selected = selectedKeys.size; save(); render();
-      const report = reportedStudentCount(addStudentsDialog() || scope);
-      if (report != null && report !== state.selected) {
-        throw new Error(`Сайт показывает ${report} выбранных, а скрипт — ${state.selected}. Возможно, Name выбрала все страницы. Add заблокирована.`);
+      if (avail.length) {
+        const count = Math.min(remaining, avail.length);
+        const chosen = new Set(shuffle(avail).slice(0, count));
+        const clean = avail.length === allCount;
+        if (clean) await choosePageStudents(scope, chosen, id);
+        else await chooseIndividually(scope, chosen, id);
+        for (const key of chosen) selectedKeys.add(key);
+        state.selected = selectedKeys.size; save(); render();
+        log(`Страница ${pages+1}: ${clean ? 'Name → ' : 'по одному → '}${count} студентов; всего ${state.selected}/${state.target}.`);
+      } else {
+        skippedPages++;
+        log(`Страница ${pages+1}: все студенты уже выбраны или недоступны — пропускаю.`);
       }
-      log(`Страница ${pages+1}: Name → ${count} студентов; всего ${state.selected}/${state.target}.`);
       if (selectedKeys.size === state.target) break;
-      if (++pages >= 35) throw new Error('Лимит: 35 страниц студентов.');
+      if (++pages >= 80) throw new Error(`Лимит: 80 страниц студентов (пропущено ${skippedPages}). Выбрано ${state.selected}/${state.target}.`);
       const next = nextStudentPage(scope);
-      const before = keys.join('|');
+      const before = pageSignature(scope);
       if (!next) {
         status('manual_students', `Выбрано ${state.selected}/${state.target}. Не найдена стрелка вправо. Перейдите на следующую страницу студентов вручную и нажмите «Продолжить».`);
         log('Не нашёл стрелку вправо; ожидаю ручного перехода.');
@@ -2207,19 +2268,15 @@
           if (isStopped(id)) throw new Error('STOP');
           await sleep(250);
         }
-        const after = pageSelection(addStudentsDialog() || scope).keys.join('|');
-        if (before === after) throw new Error('Страница студентов после ручного перехода не изменилась.');
+        if (before === pageSignature(addStudentsDialog() || scope)) throw new Error('Страница студентов после ручного перехода не изменилась.');
         continue;
       }
-      // Автоматически нажимаем именно на кнопку со стрелкой вправо из HTML пользователя.
-      click(next, 'Стрелка вправо — следующие 10 студентов');
+      click(next, 'Стрелка вправо — следующие студенты');
       const changed = await waitFor(() => {
-        const d = addStudentsDialog() || scope;
-        const after = pageSelection(d).keys.join('|');
+        const after = pageSignature(addStudentsDialog() || scope);
         return after && after !== before;
       }, id, 12000);
-      if (!changed) throw new Error('После нажатия стрелки вправо новые 10 студентов не появились.');
-      log('Нажата стрелка вправо — открыта следующая страница студентов.');
+      if (!changed) throw new Error('После нажатия стрелки вправо страница студентов не сменилась (возможно, это последняя страница).');
       await delay(200, id);
     }
     if (state.selected !== state.target) throw new Error('Количество выбранных студентов не совпало с целевым.');
@@ -2361,11 +2418,12 @@
     log('Ссылка Enroll Students на странице не появилась; открываю ту же форму по её адресу.');
     location.assign(BASE);
   }
-  function completeAndNext(manual = false) {
+  function completeAndNext(manual = false, enough = false) {
     const title = current();
     if (!title) return;
     if(!Unified.tryClaimEnrollment())return;
-    state.done.push({title, count:state.selected, time:new Date().toISOString(), manual});
+    state.done.push({title, count:state.selected, existing:state.existing, enough, time:new Date().toISOString(), manual});
+    state.existing = null;
     state.index++;
     state.phase = 'idle'; state.target = 0; state.selected = 0;
     state.manualReason = ''; state.status = state.index < state.titles.length ? 'running' : 'done';
@@ -2383,7 +2441,11 @@
       log(`${state.test ? 'ТЕСТ' : 'Работа'}: ${state.index + 1}/${state.titles.length} — ${current()}`);
       await searchCourse(current(), id);
       await checkpoint(id);
-      await selectStudents(id);
+      if (await selectStudents(id) === 'enough') {
+        if (state.test) { status('test_done', `Тест: на курсе уже ${state.existing} студентов — это не меньше цели, зачислять не нужно.`); return; }
+        log(`На курсе уже ${state.existing} студентов — зачисление не нужно, перехожу к следующему.`);
+        completeAndNext(false, true); return;
+      }
       await checkpoint(id);
       const ok = await submitEnrollment(id);
       if (ok) completeAndNext();
@@ -2406,7 +2468,7 @@
     if(!Unified.tryClaimEnrollment())return;
     // Always reload the clean add-new form before Start/Test.
     state.test = test;
-    state.phase = 'idle'; state.target = 0; state.selected = 0;
+    state.phase = 'idle'; state.target = 0; state.selected = 0; state.existing = null;
     state.manualReason = ''; status('running');
     // A test leaves the form staged. Always open a clean form when starting again.
     location.assign(BASE);
@@ -2515,7 +2577,8 @@
   function rowStatus(i) {
     const d = state.done[i];
     if (d?.skipped) return ['skipped', 'Пропущен'];
-    if (d) return ['done', (d.manual ? 'Подтверждён вручную' : 'Готово') + (d.count ? ` · ${d.count} студ.` : '')];
+    if (d?.enough) return ['done', `Уже ${d.existing} студ. — не нужно`];
+    if (d) return ['done', (d.manual ? 'Подтверждён вручную' : 'Готово') + (d.count ? ` · +${d.count} студ.` : '') + (d.existing != null ? ` (было ${d.existing})` : '')];
     if (i === state.index && !['idle','done'].includes(state.status)) return [state.status === 'running' ? 'filling' : 'review', STATUS_LABEL[state.status] || state.status];
     return ['', 'В очереди'];
   }
@@ -2580,12 +2643,15 @@
         <div class="drop" id="e-drop"><label for="e-file">Выбрать Excel-файл</label><input id="e-file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · .xlsx / .xls / .csv</small><small class="name" id="e-filename"></small></div>
         <div class="mapping"><label>Лист</label><select id="e-sheet"><option value="0">Лист 1</option></select><label>Столбец</label><input type="text" id="e-column" value="A" title="Буква столбца (A, B, C…) или номер"><label>Начать со строки</label><input type="text" id="e-row" value="1" inputmode="numeric"></div>
         <label class="hint" style="display:block"><input type="checkbox" id="e-dedup" checked> Пропускать одинаковые названия</label>
+        <div class="box"><b>Студентов на курс</b><small>Для каждого курса берётся случайное число из диапазона. Настройка сохраняется для этого сайта.</small>
+          <div class="tools" style="align-items:center;margin:0"><span>от</span><input type="number" id="e-min" min="1" max="500" style="width:80px"><span>до</span><input type="number" id="e-max" min="1" max="500" style="width:80px"><span class="hint" id="e-range-msg" style="margin:0"></span></div>
+          <label class="hint" style="display:block;margin-bottom:0"><input type="checkbox" id="e-counter"> Учитывать студентов, которые уже есть на курсе (счётчик с иконкой человека): добавлять только недостающих до выбранного числа</label></div>
         <div class="tools"><button class="primary" id="e-read">↻ Прочитать столбец</button></div>
         <p class="hint" id="e-preview"></p>
-        <p class="hint">Нужен только один столбец с <b>точными названиями курсов</b>, как они написаны на сайте. Строка-заголовок «Course Title» / «Название курса» пропускается автоматически. Студентов в файл добавлять не нужно: скрипт сам выбирает случайно 20–60 студентов из списка сайта.</p></div>
+        <p class="hint">Нужен только один столбец с <b>точными названиями курсов</b>, как они написаны на сайте. Строка-заголовок «Course Title» / «Название курса» пропускается автоматически. Студентов в файл добавлять не нужно: скрипт сам выбирает их из списка сайта, количество задаётся диапазоном ниже.</p></div>
       <div class="view hidden" id="e-list"><div id="e-rows"></div></div>
       <div class="view hidden" id="e-log"><div id="e-logs"></div></div>
-      <div class="view help hidden" id="e-help"><h3>Что делает скрипт</h3><p>Для каждого курса из Excel открывает форму Tutor LMS «Enroll Students», находит курс по названию, отмечает случайное количество студентов (от 20 до 60) и нажимает Add → Enroll Now. Затем подтверждает окно Okay и переходит к следующему курсу.</p>
+      <div class="view help hidden" id="e-help"><h3>Что делает скрипт</h3><p>Для каждого курса из Excel открывает форму Tutor LMS «Enroll Students», находит курс по названию, отмечает случайное количество студентов из заданного диапазона (по умолчанию 20–60) и нажимает Add → Enroll Now. Если включён учёт счётчика, из этого числа вычитаются студенты, которые уже есть на курсе; если их уже достаточно, курс пропускается. Страницы, где все студенты уже выбраны или недоступны, пропускаются автоматически. Затем подтверждает окно Okay и переходит к следующему курсу.</p>
         <h3>Какой файл нужен</h3><p>Excel (.xlsx, .xls) или .csv. Один лист, один столбец, одно название курса в строке:</p>
         <table><tr><th></th><th>A</th></tr><tr><td>1</td><td>Course Title</td></tr><tr><td>2</td><td>Digital Marketing Basics</td></tr><tr><td>3</td><td>Photoshop for Beginners</td></tr></table>
         <p>Заголовок в первой строке необязателен. Если названия лежат в другом столбце или ниже, укажите столбец и строку на вкладке «Импорт Excel». Готовый пример: кнопка «↓ Шаблон Excel».</p>
@@ -2607,6 +2673,11 @@
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
     drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });
     ui.sheets.addEventListener('change', buildTitles);
+    const rmin = get('e-min'), rmax = get('e-max'), rcount = get('e-counter'), rmsg = get('e-range-msg');
+    rmin.value = range.min; rmax.value = range.max; rcount.checked = range.useCounter;
+    const onRange = () => { try { saveRange(rmin.value, rmax.value, rcount.checked); rmsg.textContent = 'Сохранено'; rmsg.style.color = ''; }
+      catch (e) { rmsg.textContent = e.message; rmsg.style.color = '#a13e2e'; } };
+    for (const el of [rmin, rmax, rcount]) el.addEventListener('change', onRange);
     ui.read.addEventListener('click', buildTitles);
     ui.reset.addEventListener('click', reset);
     get('e-template').addEventListener('click', () => Unified.downloadTemplate?.('enroll'));
@@ -2625,7 +2696,7 @@
       if(!Unified.tryClaimEnrollment())return;
       jobId++;
       state.done.push({title:current(), skipped:true,time:new Date().toISOString()});
-      state.index++; state.phase = 'idle'; state.status = state.index >= state.titles.length ? 'done' : 'running';
+      state.index++; state.phase = 'idle'; state.existing = null; state.status = state.index >= state.titles.length ? 'done' : 'running';
       state.manualReason = ''; state.target = 0; state.selected = 0;
       save(); render();
       if (state.status === 'running') location.assign(BASE);
