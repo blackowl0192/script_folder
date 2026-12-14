@@ -1,50 +1,86 @@
 // ==UserScript==
 // @name         steam-site-editor
 // @namespace    https://steambuy.pro/
-// @version      2.6.1
-// @description  WooCommerce Excel: Trash / Private / Price, быстрый режим 1-10 параллельных запросов без загрузки картинок, журнал.
+// @version      3.0.0
+// @description  Steam Site Editor: массово удаляет (Trash), скрывает (Private) или меняет цену товаров WooCommerce по таблице Excel. Шаблон Excel, проверка «было → станет», тест на 1 товаре, быстрый режим, отдельная вкладка, отчёт.
 // @homepageURL  https://github.com/blackowl0192/script_folder/blob/main/steam-site-editor.user.js
 // @updateURL    https://raw.githubusercontent.com/blackowl0192/script_folder/main/steam-site-editor.user.js
 // @downloadURL  https://raw.githubusercontent.com/blackowl0192/script_folder/main/steam-site-editor.user.js
-// @match        https://keymplace.com/wp-admin/*
-// @match        https://keymplace.com/wp-login.php*
-// @match        https://playfun.pro/wp-admin/*
-// @match        https://playfun.pro/wp-login.php*
-// @match        https://prime2key.com/wp-admin/*
-// @match        https://prime2key.com/wp-login.php*
-// @match        https://digitplaystore.com/wp-admin/*
-// @match        https://digitplaystore.com/wp-login.php*
-// @match        https://googolsell.com/wp-admin/*
-// @match        https://googolsell.com/wp-login.php*
-// @match        https://steambuy.pro/wp-admin/*
-// @match        https://steambuy.pro/wp-login.php*
-// @match        https://ggmarket.pro/wp-admin/*
-// @match        https://ggmarket.pro/wp-login.php*
+// @match        https://*/wp-admin/*
+// @match        https://*/wp-login.php*
 // @noframes
 // @require      https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_registerMenuCommand
+// @grant        GM_openInTab
+// @grant        GM_notification
 // @run-at       document-idle
 // ==/UserScript==
 
+/*
+ * Steam Site Editor — действия с товарами WooCommerce по таблице Excel:
+ *   «В корзину» (Move to Trash), «Сделать приватным» (Visibility: Private), «Изменить цену» (Regular price).
+ *
+ * Сайты: список DEFAULT_SITES ниже плюс сайты, добавленные без правки кода —
+ * в панели (вкладка «Сайты») или через меню Tampermonkey на wp-admin нужного сайта.
+ * Excel: колонка product_link (ссылка на редактор товара) или ID; для цены — колонка price.
+ * Шаблон Excel скачивается из панели. Очереди и журналы у каждого сайта свои.
+ * Повторный Update / Trash после перезагрузки страницы не выполняется никогда.
+ */
+
 (() => {
   'use strict';
-  // Keep v3 queues, but require explicit action selection after upgrading to v2.2.
-  const VERSION = '2.6.1';
+  const APP = 'Steam Site Editor';
+  const VERSION = '3.0.0';
+  // === Сайты по умолчанию. Другие сайты включаются без правки кода: вкладка «Сайты» или меню Tampermonkey. ===
+  const DEFAULT_SITES = ['keymplace.com', 'playfun.pro', 'prime2key.com', 'digitplaystore.com',
+    'googolsell.com', 'steambuy.pro', 'ggmarket.pro'];
+  const SITES_KEY = 'bwo.steam.editor.extra-sites.v1';
+  const UI_KEY = 'bwo.steam.editor.ui.v1';
+  const normHost = h => String(h||'').trim().toLowerCase().replace(/^https?:\/\//,'').replace(/[/?#:].*$/,'').replace(/^www\./,'');
+  const extraSites = () => {const v=GM_getValue(SITES_KEY,[]);return Array.isArray(v)?v.filter(h=>typeof h==='string'):[];};
+  const allSites = () => [...new Set([...DEFAULT_SITES,...extraSites()])];
+  const validHost = h => /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h);
+  function addSite(value){
+    const h=normHost(value);
+    if(!validHost(h))throw new Error('Некорректный домен: '+(value||'(пусто)')+'. Пример: example.com');
+    if(!allSites().includes(h))GM_setValue(SITES_KEY,[...extraSites(),h]);
+    return h;
+  }
+  function removeSite(h){GM_setValue(SITES_KEY,extraSites().filter(x=>x!==h));}
+  const SITE = normHost(location.hostname);
+  if (location.protocol !== 'https:') return;
+  if (!allSites().includes(SITE)) {
+    if (location.pathname.startsWith('/wp-admin/'))
+      GM_registerMenuCommand('Включить '+APP+' на '+SITE, () => {
+        if (!confirm('Включить '+APP+' на '+SITE+'?\nОчередь и журнал этого сайта будут храниться отдельно. Страница перезагрузится.')) return;
+        addSite(SITE); location.reload();
+      });
+    return;
+  }
+  if (extraSites().includes(SITE))
+    GM_registerMenuCommand('Отключить '+APP+' на '+SITE, () => {
+      if (!confirm('Отключить '+APP+' на '+SITE+'? Сохранённая очередь не удаляется.')) return;
+      removeSite(SITE); location.reload();
+    });
+
   const DOMAIN = location.hostname;
   const PREFIX = 'sb-product-trash-v3:' + DOMAIN;
-  const OLD_LEASE = 'sb-product-trash-v2:' + DOMAIN + ':lease';
   const KEY = PREFIX + ':state';
   const LEASE = PREFIX + ':lease';
   const LAYOUT = PREFIX + ':layout';
   const TAB = PREFIX + ':tab-id';
-  const PRICE_KEY = PREFIX + ':prices:state';
-  const PRICE_LEASE = PREFIX + ':prices:lease';
+  // Separate-tab mode: heartbeat of the dedicated tab and commands sent to it.
+  const STANDALONE_KEY = 'bwo.steam.editor.standalone.' + DOMAIN;
+  const STANDALONE_CMD = 'bwo.steam.editor.standalone-cmd.' + DOMAIN;
+  const STANDALONE_FLAG = PREFIX + ':standalone';
   const LIST = location.origin + '/wp-admin/edit.php?post_type=product';
   const MAX_LOGS = 1500;
   const PAGESIZE = 25;
   const OK = 'done';
+  const ACTIONS = ['trash','private','price'];
   const TERMINAL = new Set(['done', 'unchanged', 'not_found', 'failed', 'unconfirmed', 'skipped']);
   const $ = (s, p = root) => p.querySelector(s);
   const $$ = (s, p = root) => Array.from(p.querySelectorAll(s));
@@ -54,13 +90,23 @@
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const normalized = x => clean(x).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
   const now = () => new Date().toISOString();
-  const tabId = sessionStorage.getItem(TAB) || (Date.now().toString(36) + Math.random().toString(36).slice(2));
+  // window.open() copies sessionStorage of the opener, so the separate tab gets a fresh
+  // identity once (the ?sse=tab marker is then removed so reloads keep this identity).
+  const openedAsTab = new URLSearchParams(location.search).get('sse') === 'tab';
+  const tabId = (!openedAsTab && sessionStorage.getItem(TAB)) || (Date.now().toString(36) + Math.random().toString(36).slice(2));
   sessionStorage.setItem(TAB, tabId);
+  if (openedAsTab) {
+    sessionStorage.setItem(STANDALONE_FLAG, '1');
+    try { const u = new URL(location.href); u.searchParams.delete('sse'); history.replaceState(history.state, '', u.href); } catch { /* cosmetic */ }
+  }
+  let IS_STANDALONE = sessionStorage.getItem(STANDALONE_FLAG) === '1';
   const PAGE_INSTANCE = Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+  const ui = () => {const v=GM_getValue(UI_KEY,{});return v&&typeof v==='object'?v:{};};
+  const setUI = patch => GM_setValue(UI_KEY,Object.assign(ui(),patch));
   const defaults = () => ({
     v: 3, schema: 2, action: '', filename: '', sheet: '', rows: [], logs: [], index: -1,
     phase: 'idle', running: false, paused: false, mode: 'batch', runCount: 0,
-    owner: '', pending: null,
+    owner: '', pending: null, clearSale: true, checked: '', tested: false, run: null,
     settings: { delay: 1, mode: 'compatible', workers: 5 }, updated: '', started: ''
   });
   let state = GM_getValue(KEY, null) || defaults();
@@ -68,56 +114,62 @@
   state.settings = Object.assign({delay: 1,mode:'compatible',workers:5}, state.settings || {});
   if(!['compatible','fast'].includes(state.settings.mode))state.settings.mode='compatible';
   state.settings.workers=Math.max(1,Math.min(10,Number(state.settings.workers)||5));
-  // Older v2.1 runs were delete-only. Pause on upgrade rather than silently continuing Trash.
+  if(typeof state.clearSale!=='boolean')state.clearSale=true;
+  // Queues from versions before 2.2 are paused: the action must be confirmed again.
   if(state.schema !== 2){
-    const currentRow=state.rows[state.index];
-    const trashPending=!!(state.pending && currentRow &&
-      ['verify','verifying','deleting'].includes(state.phase));
-    state.running=false;state.paused=!!state.rows.length;
-    state.action=trashPending?'trash':'';
-    if(trashPending) currentRow.action='trash';
-    else state.started='';
-    state.schema=2;
-    state.logs.push({time:new Date().toISOString(),level:'warn',id:currentRow?.id||'',
-      row:currentRow?.excelRow||'',message:'Обновление v2.2: автоматическая работа приостановлена. Выберите действие перед продолжением.'});
+    state.running=false;state.paused=!!state.rows.length;state.schema=2;
     GM_setValue(KEY,state);
   }
-  let root, panel, book = null, fileName = '', excelColumn = -1, priceColumn = -1;
+  let root, panel, book = null, fileName = '', excelColumn = -1, priceColumn = -1, columnKind = 'link';
+  const TABS=['import','queue','log','settings','sites','help'];
   const savedTab=sessionStorage.getItem(PREFIX+':ui:tab');
-  let activeTab=['queue','log','import','help'].includes(savedTab)?savedTab:'queue';
+  let activeTab=TABS.includes(savedTab)?savedTab:'queue';
   let filter=sessionStorage.getItem(PREFIX+':ui:filter')||'all',search='',page=0;
   let logSearch=sessionStorage.getItem(PREFIX+':ui:logSearch')||'';
   let logLevel=sessionStorage.getItem(PREFIX+':ui:logLevel')||'all';
   let logLimit=Number(sessionStorage.getItem(PREFIX+':ui:logLimit'))||100;
+  // Action and Sale-price option chosen for the NEXT import; the queue keeps its own.
+  let draftAction=sessionStorage.getItem(PREFIX+':ui:action')||(ACTIONS.includes(state.action)?state.action:'');
+  if(!ACTIONS.includes(draftAction))draftAction='';
+  let draftClearSale=sessionStorage.getItem(PREFIX+':ui:clearSale')!=='0';
   let busy = false, moving = false, timer = null, heartbeat = null, expanded = false, dragging = null;
+  let renderTimer = null, checkJob = null, remote = null, peek = false;
   const fastActive=new Map();
-  let fastSaveTimer=null,fastPaintTimer=null,fastLimit=5,fastErrors=0,fastSerial=0,fastPausedNotice=false;
+  let fastSaveTimer=null,fastPaintTimer=null,fastLimit=5,fastErrors=0,fastSerial=0;
   const labels = {pending:'Ожидает', opening:'Открытие', deleting:'Удаляется',
     saving:'Сохранение', verifying:'Проверка',done:'Выполнено',
-    not_found:'Не найден', failed:'Ошибка обработки', unconfirmed:'Не подтверждено', skipped:'Пропущен'};
-  const ACTION_LABELS = {trash:'Переместить в Trash', private:'Сделать приватным', price:'Редактировать Regular price'};
+    not_found:'Не найден', failed:'Ошибка', unconfirmed:'Не подтверждено', skipped:'Пропущен'};
+  const ACTION_LABELS = {trash:'В корзину (Move to Trash)', private:'Сделать приватным', price:'Изменить цену (Regular price)'};
   const actionName = action => ACTION_LABELS[action] || 'Не выбрано';
   const rowLabel = r => r.status==='done'
-    ? (r.action==='private'?'Приватный':r.action==='price'?'Цена изменена':'Удалён')
+    ? (r.action==='private'?'Приватный':r.action==='price'?'Цена изменена':'В корзине')
     : r.status==='unchanged'?'Без изменений':(labels[r.status]||r.status);
   const statuses = {done:'done',unchanged:'neutral', failed:'bad', not_found:'bad', unconfirmed:'uncertain', skipped:'neutral',
     opening:'work', deleting:'work', saving:'work', verifying:'work', pending:'neutral'};
+  // Saving is immediate (a reload must never repeat Update/Trash); repainting is batched.
   function persist() {
     state.updated = now();
     GM_setValue(KEY, state);
-    // A panel rendering failure must not block processing the product queue.
-    try { render(); }
-    catch (e) {
-      const message='Ошибка обновления панели: '+(e?.message||String(e));
-      console.error('[Product Manager]',message,e);
-      const last=state.logs[state.logs.length-1];
-      if(!last||last.message!==message){
-        state.logs.push({time:now(),level:'error',id:current()?.id||'',
-          row:current()?.excelRow||'',message});
-        if(state.logs.length>MAX_LOGS)state.logs.splice(0,state.logs.length-MAX_LOGS);
-        GM_setValue(KEY,state);
+    scheduleRender();
+  }
+  function scheduleRender(ms=120) {
+    if(renderTimer)return;
+    renderTimer=setTimeout(()=>{
+      renderTimer=null;
+      // A panel rendering failure must not block processing the product queue.
+      try { render(); }
+      catch (e) {
+        const message='Ошибка обновления панели: '+(e?.message||String(e));
+        console.error('['+APP+']',message,e);
+        const last=state.logs[state.logs.length-1];
+        if(!last||last.message!==message){
+          state.logs.push({time:now(),level:'error',id:current()?.id||'',
+            row:current()?.excelRow||'',message});
+          if(state.logs.length>MAX_LOGS)state.logs.splice(0,state.logs.length-MAX_LOGS);
+          GM_setValue(KEY,state);
+        }
       }
-    }
+    },ms);
   }
   function log(level, message, row) {
     state.logs.push({time:now(),level, id:row ? row.id : '', row:row ? row.excelRow : '',message});
@@ -125,7 +177,7 @@
     persist();
   }
   function toast(message) {
-    if (!panel) return;
+    if (!root) return;
     $('.notice')?.remove();
     const box = document.createElement('div');
     box.className = 'notice';
@@ -135,7 +187,7 @@
     x.title = 'Закрыть';
     x.onclick = () => box.remove();
     box.prepend(x);
-    panel.appendChild(box);
+    root.appendChild(box);
     setTimeout(() => box.remove(), 14000);
   }
   function ownLease() {
@@ -143,17 +195,6 @@
     return lease && lease.id === tabId && lease.until > Date.now();
   }
   function claim() {
-    const former=GM_getValue(PRICE_LEASE,null);
-    if(former&&former.until>Date.now()){
-      toast('Старая версия редактора цен ещё выполняется. Остановите её и обновите вкладку.');
-      return false;
-    }
-    const previous = GM_getValue(OLD_LEASE, null);
-    if(previous && previous.until > Date.now()) {
-      log('warn','Старт заблокирован: предыдущая версия скрипта ещё работает в другой вкладке.');
-      toast('Другая вкладка ещё работает на старой версии скрипта. Остановите её, прежде чем начинать.');
-      return false;
-    }
     const lease = GM_getValue(LEASE, null);
     if (lease && lease.until > Date.now() && lease.id !== tabId) {
       log('warn','Старт заблокирован: очередь управляется другой вкладкой этого сайта.');
@@ -256,8 +297,10 @@
     if (state.mode === 'one' && state.runCount >= 1) {
       state.running = false;
       state.paused = true;
+      state.tested = true;
       log('info','Тест одного товара завершён. Остальная очередь не затронута.');
       release();
+      notifyDone(true);
       return;
     }
     if (nextPending() < 0) {
@@ -265,6 +308,7 @@
       state.paused = false;
       log('ok','Обработка файла закончена. Можно скачать отчёт.');
       release();
+      notifyDone(false);
     } else {
       schedule(Math.max(500,Number(state.settings.delay) * 1000));
     }
@@ -420,46 +464,50 @@
     }
   }
   // Common action: set WooCommerce Regular price from the Excel row.
+  // Sale price is cleared only when the queue was imported with «Очищать Sale price».
   function applyPrice(row) {
+    const clearSale=row.clearSale!==false;
     const input=document.querySelector('#_regular_price');
     const sale=document.querySelector('#_sale_price');
     const update=document.querySelector('#publish');
-    if(!input || !sale || !update)
-      return finalize(row,'failed','Не найдено поле Regular price, Sale price или кнопка Update.');
-    if(input.name!=='_regular_price'||sale.name!=='_sale_price')
+    if(!input || !update || (clearSale&&!sale))
+      return finalize(row,'failed','Не найдено поле Regular price'+(clearSale?', Sale price':'')+' или кнопка Update.');
+    if(input.name!=='_regular_price'||(sale&&sale.name!=='_sale_price'))
       return finalize(row,'failed','Поля цен не совпадают с ожидаемыми WooCommerce _regular_price / _sale_price.');
-    if(input.disabled||sale.disabled||update.disabled)
-      return finalize(row,'failed','Поле Regular price, Sale price или Update недоступно (disabled).');
+    if(input.disabled||(clearSale&&sale.disabled)||update.disabled)
+      return finalize(row,'failed','Поле цены или кнопка Update недоступны (disabled).');
     const label=clean(update.value||update.textContent);
     if(!/^(?:update|обновить)$/i.test(label))
       return finalize(row,'failed','Ожидалась кнопка Update, но найдена «'+(label||'неизвестно')+'».');
     if(!Number.isSafeInteger(row.cents)||!row.price)
       return finalize(row,'failed','Для товара ID '+row.id+' отсутствует корректная цена из Excel.');
     row.before=clean(input.value);
-    row.saleBefore=clean(sale.value);
+    row.saleBefore=clean(sale?.value);
     let regularMatches=false;
     try{regularMatches=parseRegularPrice(row.before).cents===row.cents;}
     catch{/* An empty or unusual old price can still be replaced. */}
-    if(regularMatches && !row.saleBefore){
-      row.after=row.before;row.saleAfter='';
+    if(regularMatches && (!clearSale || !row.saleBefore)){
+      row.after=row.before;row.saleAfter=row.saleBefore;
       return finalize(row,'unchanged','Regular price уже '+row.price+
-        ', Sale price пустая. Update не требуется.');
+        (clearSale?', Sale price пустая':'')+'. Update не требуется.');
     }
-    log('info','ID '+row.id+': Regular price '+(row.before||'(пусто)')+
-      ' → '+row.price+'; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто).',row);
+    const sep=priceDecimal(document);
+    const value=formatPrice(row.cents,sep||',');
+    log('info','ID '+row.id+': Regular price '+(row.before||'(пусто)')+' → '+value+
+      (clearSale?'; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто)':'; Sale price не меняется')+
+      '. Разделитель копеек на сайте: «'+(sep||'не найден, используется запятая')+'».',row);
     try {
       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
-      if(setter)setter.call(input,row.price);
-      else input.value=row.price;
-      input.dispatchEvent(new Event('input',{bubbles:true}));
-      input.dispatchEvent(new Event('change',{bubbles:true}));
-      if(setter)setter.call(sale,'');
-      else sale.value='';
-      sale.dispatchEvent(new Event('input',{bubbles:true}));
-      sale.dispatchEvent(new Event('change',{bubbles:true}));
+      const put=(el,v)=>{
+        if(setter)setter.call(el,v);else el.value=v;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+      put(input,value);
+      if(clearSale)put(sale,'');
       if(parseRegularPrice(input.value).cents!==row.cents)
-        throw new Error('Regular price после ввода содержит '+clean(input.value)+', ожидалось '+row.price+'.');
-      if(clean(sale.value)!=='')
+        throw new Error('Regular price после ввода содержит '+clean(input.value)+', ожидалось '+value+'.');
+      if(clearSale&&clean(sale.value)!=='')
         throw new Error('Sale price не очистилась перед Update: '+clean(sale.value)+'.');
     }catch(e){
       return finalize(row,'failed','Не удалось ввести цену: '+String(e?.message||e));
@@ -467,8 +515,8 @@
     // Save checkpoint BEFORE Update, do not automatically submit twice.
     state.phase='verify-price';
     state.pending={id:row.id,action:'price',pageInstance:PAGE_INSTANCE,at:now()};
-    row.status='saving';row.message='Regular price установлена, Sale price очищена; нажимаем Update.';
-    log('info','ID '+row.id+': нажимаем Update. Regular '+row.price+'; Sale price пустая.',row);
+    row.status='saving';row.message='Цена введена'+(clearSale?', Sale price очищена':'')+'; нажимаем Update.';
+    log('info','ID '+row.id+': нажимаем Update. Regular '+value+(clearSale?'; Sale price пустая.':'.'),row);
     try{update.click();}
     catch(e){
       return finalize(row,'unconfirmed','Update вызвал ошибку: '+String(e?.message||e)+
@@ -478,6 +526,22 @@
       if(state.running&&ownLease()&&current()?.id===row.id&&
         state.phase==='verify-price'&&!busy&&!moving)verifyPrice(row);
     },4000);
+  }
+  // Read saved prices from an editor page and decide whether the task is fulfilled.
+  function priceResult(row,doc){
+    const clearSale=row.clearSale!==false;
+    const regular=doc.querySelector('#_regular_price'),sale=doc.querySelector('#_sale_price');
+    row.after=clean(regular?.value);
+    row.saleAfter=clean(sale?.value);
+    if(!regular||(clearSale&&!sale))
+      return {confirmed:false,reason:'не найдены сохранённые поля Regular price / Sale price'};
+    let regularMatches=false;
+    try{regularMatches=parseRegularPrice(row.after).cents===row.cents;}
+    catch{/* field is empty or malformed */}
+    if(regularMatches&&(!clearSale||row.saleAfter===''))
+      return {confirmed:true,detail:'Regular price: '+row.after+(clearSale?'; Sale price пустая':'')};
+    return {confirmed:false,reason:'Regular price ожидалась '+row.price+', получено '+(row.after||'пусто')+
+      (clearSale?'; Sale price должна быть пустой, получено '+(row.saleAfter||'пусто'):'')};
   }
   async function verifyPrice(row) {
     if(busy)return;
@@ -493,23 +557,15 @@
         (doc.body?.classList.contains('post-type-product')?'product':'');
       if(id!==row.id||type!=='product')
         throw new Error('После Update открыта другая карточка (ID '+id+', тип '+type+').');
-      const input=doc.querySelector('#_regular_price');
-      const sale=doc.querySelector('#_sale_price');
-      if(!input||!sale)throw new Error('Не найдены сохранённые поля Regular price / Sale price.');
-      row.after=clean(input.value);
-      row.saleAfter=clean(sale.value);
-      let saved;
-      try{saved=parseRegularPrice(row.after);}catch{saved=null;}
+      const result=priceResult(row,doc);
       log('info','ID '+row.id+': после Update Regular price='+(row.after||'(пусто)')+
         ' (ожидалась '+row.price+'); Sale price='+(row.saleAfter||'(пусто)')+
-        ' (ожидалась пустая); источник: '+(usePage?'загруженный редактор':'один контрольный запрос')+'.',row);
-      if(saved&&saved.cents===row.cents&&row.saleAfter==='')
+        '; источник: '+(usePage?'загруженный редактор':'один контрольный запрос')+'.',row);
+      if(result.confirmed)
         return finalize(row,'done','Regular price: '+(row.before||'(пусто)')+
-          ' → '+row.after+'; Sale price очищена'+
-          (row.saleBefore?' (была '+row.saleBefore+')':'')+'.');
-      return finalize(row,'unconfirmed','После Update цены не соответствуют заданию: Regular price ожидалась '+
-        row.price+', получено '+(row.after||'(пусто)')+
-        '; Sale price должна быть пустой, получено '+(row.saleAfter||'(пусто)')+
+          ' → '+row.after+(row.clearSale!==false?'; Sale price очищена'+
+          (row.saleBefore?' (была '+row.saleBefore+')':''):'')+'.');
+      return finalize(row,'unconfirmed','После Update цена не соответствует заданию: '+result.reason+
         '. Повторный Update не выполняется.');
     }catch(e){
       const msg=String(e?.message||e);
@@ -724,48 +780,57 @@
     }
     state.phase='open';openProduct(row);
   }
-  function start(one=false) {
+  function processedCount(){return state.rows.filter(r=>TERMINAL.has(r.status)).length;}
+  async function start(one=false) {
     if(busy||moving||fastActive.size)return toast('Дождитесь завершения текущих запросов.');
+    if(checkJob)return toast('Дождитесь окончания проверки на сайте.');
     if(state.settings.mode==='fast')return fastStart(one);
     readState();
-    if(!state.rows.length){log('error','Запуск невозможен: очередь product_link пуста.');return toast('Сначала загрузите Excel со столбцом product_link.');}
+    if(!state.rows.length){return toast('Сначала загрузите Excel во вкладке «Импорт».');}
     const pendingAction=state.pending?.action || (state.pending && ['verify','verifying','deleting'].includes(state.phase)?'trash':'');
     const selected=clean(state.action);
-    if(!['trash','private','price'].includes(selected)&&!pendingAction){log('error','Запуск невозможен: действие не выбрано.');return toast('Выберите действие с товарами.');}
-    if(state.rows.some(r=>r.status==='pending'&&r.action&&r.action!==selected))
-      return toast('Вы изменили действие после импорта. Загрузите Excel в очередь заново.');
+    if(!ACTIONS.includes(selected)&&!pendingAction)return toast('У очереди не выбрано действие. Загрузите Excel заново.');
     if(selected==='price' && state.rows.some(r=>r.status==='pending' &&
       (!r.price || !Number.isSafeInteger(r.cents))))
-      return toast('В очереди нет подготовленных цен. Выберите «Редактировать цену» и импортируйте Excel заново.');
+      return toast('В очереди нет подготовленных цен. Загрузите Excel заново с колонкой цены.');
+    const resuming=state.index>=0&&!!current()&&!TERMINAL.has(current().status)&&
+      !(current().status==='pending'&&['open','idle'].includes(state.phase));
+    if(!resuming){
+      const first=state.rows[nextPending()];
+      if(!first)return toast('Все товары обработаны. Загрузите новый Excel или нажмите «Повторить ошибки».');
+      const count=state.rows.filter(r=>r.status==='pending').length;
+      const ok=await ask({title:one?'Тест на одном товаре':'Запустить обработку?',danger:selected==='trash',
+        ok:one?'Проверить 1 товар':'Запустить',
+        html:'<p>Сайт: <b>'+esc(DOMAIN)+'</b><br>Действие: <b>'+esc(actionName(selected))+'</b><br>'+
+          (one?'Товар: <b>'+esc(first.foundName||'ID '+first.id)+'</b><br><small>'+esc(first.productLink)+'</small>':
+            'Товаров к обработке: <b>'+count+'</b>')+'</p>'+
+          (selected==='price'?'<p>Sale price: <b>'+(state.clearSale?'будет очищена':'не меняется')+'</b></p>':'')+
+          (!one&&!state.tested?'<p class="warn">Вы ещё не делали тест на одном товаре. Рекомендуем сначала нажать «Тест: 1 товар».</p>':'')+
+          '<p><small>Режим: совместимый — эта вкладка будет сама открывать карточки товаров. Не закрывайте её до конца.</small></p>'});
+      if(!ok)return;
+      if(busy||moving||fastActive.size||state.running)return;
+    }
     if(!claim())return;
     const ongoing=state.index>=0&&!!current()&&!TERMINAL.has(current().status);
     if(!ongoing){state.index=nextPending();state.phase='open';}
     if(state.index<0){release();return toast('Все ссылки обработаны. Загрузите новый Excel.');}
     const row=current();
     if(pendingAction && !row.action)row.action=pendingAction;
-    if(row.status==='pending'&&state.phase==='open'){
-      const count=state.rows.filter(r=>r.status==='pending').length;
-      const action=actionName(state.action);
-      if(!confirm(one?
-        'ТЕСТ: обработать один товар?\nДействие: '+action+'\n'+row.productLink :
-        'Запустить обработку товаров?\nСайт: '+DOMAIN+'\nДействие: '+action+
-        '\nОсталось ссылок: '+count)){
-        release();return;
-      }
-    }
     state.mode=one?'one':'batch';
     state.runCount=0;
     if(!row.action)row.action=state.action;
     state.running=true;state.paused=false;state.owner=tabId;
+    state.run={at:Date.now(),base:processedCount()};
     if(!state.started)state.started=now();
-    log('info',(one?'Тест одной ссылки':'Массовая обработка product_link')+' запущен. Действие: '+actionName(row.action)+'.',row);
+    log('info',(one?'Тест одного товара':'Массовая обработка')+' запущен(а). Действие: '+actionName(row.action)+'.',row);
     schedule();
   }
 
-  function reset() {
+  async function reset() {
     if (!canEdit()) return;
-    if (!confirm('Сбросить импорт, результаты и журнал для ' + DOMAIN +
-      '?\nТовары, уже помещённые в корзину, не восстановятся.')) return;
+    if (!await ask({title:'Очистить очередь и журнал?',danger:true,ok:'Очистить',
+      html:'<p>Будут удалены загруженный файл, результаты и журнал для <b>'+esc(DOMAIN)+'</b>.</p>'+
+        '<p>На сайте ничего не меняется: товары, уже перемещённые в корзину или изменённые, такими и останутся. Если нужен отчёт — сначала скачайте его.</p>'})) return;
     release();
     const previousSettings={...state.settings};
     state=defaults();state.settings=Object.assign(state.settings,previousSettings);
@@ -777,55 +842,21 @@
     setTab('import');
     toast('Очередь и журнал очищены.');
   }
-  // Preserve queues imported through the former standalone Prices tab (v2.4).
-  function migrateLegacyPrices(){
+  // Put rows with errors / "not found" back into the queue without a new import.
+  async function retryProblems(){
     if(!canEdit())return;
-    const lease=GM_getValue(PRICE_LEASE,null);
-    if(lease&&lease.until>Date.now())
-      return toast('Старая очередь цен ещё запущена в другой вкладке. Остановите её перед переносом.');
-    const old=GM_getValue(PRICE_KEY,null);
-    if(!old||!Array.isArray(old.rows)||!old.rows.length)
-      return toast('Сохранённая очередь цен версии 2.4 не найдена.');
-    if(!confirm('Перенести '+old.rows.length+' записей из старой очереди цен?\n'+
-      'Текущая очередь Product Manager будет заменена, журнал сохранится в Excel перед переносом только при ручном экспорте.'))
-      return;
-    const delay=Number(old.delay)||0.5;
-    const rows=old.rows.map(r=>{
-      const item={...r,action:'price'};
-      if(item.status==='updated')item.status='done';
-      if(!TERMINAL.has(item.status)&&item.status!=='saving'&&item.status!=='verifying')
-        item.status='pending';
-      return item;
-    });
-    const previous=state;
-    const migrated=defaults();
-    migrated.action='price';migrated.rows=rows;
-    migrated.filename=old.filename||'prices-v2.4';
-    migrated.sheet=old.sheet||'';
-    migrated.logs=(old.logs||[]).slice(-MAX_LOGS);
-    migrated.settings.delay=Math.min(30,Math.max(0.5,delay));
-    migrated.running=false;migrated.paused=true;
-    migrated.mode='batch';migrated.owner='';migrated.started=now();
-    const idx=Number.isInteger(old.index)?old.index:-1;
-    if(idx>=0&&idx<rows.length&&!TERMINAL.has(rows[idx].status)){
-      migrated.index=idx;
-      if(old.phase==='verify-price'&&old.pending?.id===rows[idx].id){
-        migrated.phase='verify-price';migrated.pending={...old.pending,action:'price'};
-      }else if(['saving','verifying'].includes(rows[idx].status)){
-        rows[idx].status='unconfirmed';
-        rows[idx].message='Перенос старой очереди: сохранение могло завершиться. Не повторяем Update без проверки.';
-        migrated.index=-1;
-      }else{
-        migrated.phase='open';
-      }
+    const list=state.rows.filter(r=>r.status==='failed'||r.status==='not_found');
+    if(!list.length)return toast('Нет товаров с ошибками.');
+    const unconfirmed=state.rows.filter(r=>r.status==='unconfirmed').length;
+    if(!await ask({title:'Повторить товары с ошибками?',ok:'Вернуть в очередь',
+      html:'<p>В очередь вернутся <b>'+list.length+'</b> товаров со статусами «Ошибка» и «Не найден». Затем нажмите «Продолжить».</p>'+
+        (unconfirmed?'<p class="warn">«Не подтверждено» ('+unconfirmed+') не повторяется: изменение могло уже сохраниться. Проверьте такие товары вручную.</p>':'')}))return;
+    for(const r of list){
+      r.status='pending';r.message='Повтор после ошибки.';r.finished='';r.openAttempts=0;r.fastStage='';r.check=null;
     }
-    if(previous.rows.length)
-      migrated.logs.push({time:now(),level:'warn',id:'',row:'',
-        message:'Ветка очереди Product Manager была заменена при подтверждённом переносе старых цен.'});
-    state=migrated;
-    old.running=false;old.paused=true;
-    GM_setValue(PRICE_KEY,old);
-    log('info','Старая очередь цен перенесена в общий режим действий: '+rows.length+' строк. Операция поставлена на паузу.');
+    state.index=-1;state.phase='idle';state.pending=null;state.paused=true;
+    log('info','Повтор: '+list.length+' товаров с ошибками возвращены в очередь.');
+    filter='pending';sessionStorage.setItem(PREFIX+':ui:filter',filter);
     setTab('queue');
   }
   function sheetRows() {
@@ -833,47 +864,60 @@
     return name ? XLSX.utils.sheet_to_json(book.Sheets[name],
       {header:1,raw:false,defval:'',blankrows:true}) : [];
   }
-  function linkColumn() {
-    return (sheetRows()[0]||[]).findIndex(x=>normalized(x).replace(/[\s\-]+/g,'_')==='product_link');
+  const headerKey = x => normalized(x).replace(/[\s\-]+/g,'_');
+  const LINK_HEADERS=['product_link','link','url','ссылка','ссылка_на_товар'];
+  const ID_HEADERS=['id','product_id','post_id','id_товара','ид','товар_id'];
+  // product_link wins; otherwise a plain ID column is turned into an editor link.
+  function findColumn(head){
+    const keys=head.map(headerKey);
+    let col=keys.findIndex(h=>LINK_HEADERS.includes(h));
+    if(col>=0)return {col,kind:'link'};
+    col=keys.findIndex(h=>ID_HEADERS.includes(h));
+    return {col,kind:col>=0?'id':'link'};
   }
-  function linkCell(data,r,c) {
+  function linkCell(data,r,c,kind=columnKind) {
     const shown=clean(data[r]?.[c]);
+    if(kind==='id'){
+      const id=shown.replace(/\.0+$/,'');
+      return idValid(id)?location.origin+'/wp-admin/post.php?post='+id+'&action=edit':shown;
+    }
     const sheet=book.Sheets[book.SheetNames[Number($('#sheet').value)]];
     const target=clean(sheet[XLSX.utils.encode_cell({r,c})]?.l?.Target);
     return /^https?:\/\//i.test(shown)||shown.startsWith('/wp-admin/')?shown:(target||shown);
   }
   function fillMapping() {
-    $('#priceColumnWrap').classList.toggle('hidden',state.action!=='price');
-    $('#priceColumn').classList.toggle('hidden',state.action!=='price');
+    const isPrice=draftAction==='price';
+    $('#priceColumnWrap').classList.toggle('hidden',!isPrice);
+    $('#priceColumn').classList.toggle('hidden',!isPrice);
     if(!book){
       excelColumn=-1;priceColumn=-1;
       $('#load').disabled=true;
       return;
     }
     const rows=sheetRows(),head=rows[0]||[];
-    const col=head.findIndex(x=>normalized(x).replace(/[\s\-]+/g,'_')==='product_link');
-    excelColumn=col;
-    $('#linkColumn').textContent=col<0?'Колонка product_link не найдена.':
-      'Найдена колонка product_link (№ '+(col+1)+').';
+    const found=findColumn(head),col=found.col;
+    excelColumn=col;columnKind=found.kind;
+    $('#linkColumn').textContent=col<0?'Не найдена: нужна колонка product_link или ID.':
+      (found.kind==='id'?'ID товара — «'+clean(head[col])+'» (колонка '+(col+1)+')':
+        'Ссылки — «'+clean(head[col])+'» (колонка '+(col+1)+')');
+    $('#linkColumn').className=col<0?'bad':'';
     const select=$('#priceColumn'),previous=select.value;
-    select.innerHTML='<option value="">Выберите столбец цены...</option>'+
+    select.innerHTML='<option value="">Выберите колонку с ценой...</option>'+
       head.map((h,i)=>'<option value="'+i+'">'+esc(h||'Колонка '+(i+1))+'</option>').join('');
-    const normalizedHeaders=head.map(x=>normalized(x).replace(/[\s\-]+/g,'_'));
-    const names=['price','_regular_price','regular_price','цена','цена_игры','стоимость','цена_товара','price_€','regular_price_(€)'];
-    const suggested=normalizedHeaders.findIndex(h=>names.includes(h));
+    const names=['price','_regular_price','regular_price','цена','цена_игры','стоимость','цена_товара','price_€','regular_price_(€)','new_price','новая_цена'];
+    const suggested=head.map(headerKey).findIndex(h=>names.includes(h));
     let selected=previous!=='' && head[Number(previous)]!==undefined ? Number(previous) :
       suggested>=0?suggested:(head.length===2&&col>=0?1-col:-1);
     if(selected===col)selected=-1;
     select.value=selected>=0?String(selected):'';
     priceColumn=selected;
-    const isPrice=state.action==='price';
-    $('#load').disabled=col<0||(isPrice&&selected<0);
-    $('#preview').textContent=col<0?'В Excel требуется заголовок product_link.':
-      rows.slice(1,6).map((r,i)=>'Строка '+(i+2)+': '+
-        (isPrice?'цена '+clean(r[selected])+' · ':'')+clean(linkCell(rows,i+1,col)))
-        .filter(Boolean).join('\n')||'Нет ссылок.';
+    const body=rows.slice(1).filter(r=>r.some(c=>clean(c)));
+    $('#preview').innerHTML=col<0?'<span class="bad">В первой строке Excel нужен заголовок product_link или ID. Скачайте шаблон — там всё уже подписано.</span>':
+      '<b>Строк с данными: '+body.length+'.</b> Первые строки:<br>'+
+      rows.slice(1,6).map((r,i)=>'Строка '+(i+2)+': '+esc(clean(linkCell(rows,i+1,col)))+
+        (isPrice?' · цена <b>'+esc(clean(r[selected])||'—')+'</b>':'')).join('<br>');
+    render();
   }
-  function preview(){fillMapping();}
 
   async function readExcel(file) {
     if (!file || !canEdit()) return;
@@ -882,29 +926,29 @@
       if (file.size>25*1024*1024)throw new Error('Максимальный размер файла — 25 МБ.');
       book=XLSX.read(await file.arrayBuffer(),{type:'array'});
       fileName=file.name;
-      $('#filename').textContent=file.name + ' · ' + book.SheetNames.length + ' листов';
+      $('#filename').textContent=file.name + ' · листов: ' + book.SheetNames.length;
       $('#sheet').innerHTML=book.SheetNames.map((name,i)=>'<option value="'+i+'">'+esc(name)+'</option>').join('');
       $('#mapping').classList.remove('hidden');
       fillMapping();
       setTab('import');
     } catch (e) {log('error','Не удалось прочитать Excel: '+e.message);toast('Не удалось прочитать Excel: '+e.message);}
   }
-  function importQueue(){
+  async function importQueue(){
     if(!book||!canEdit())return;
-    const data=sheetRows(),col=linkColumn();
-    if(col<0)return toast('В первой строке Excel нужен столбец product_link.');
-    const isPrice=state.action==='price',chosenPrice=$('#priceColumn').value;
+    if(!ACTIONS.includes(draftAction))return toast('Сначала выберите, что сделать с товарами (шаг 1).');
+    const data=sheetRows(),{col,kind}=findColumn(data[0]||[]);
+    if(col<0)return toast('В первой строке Excel нужна колонка product_link или ID.');
+    columnKind=kind;
+    const isPrice=draftAction==='price',chosenPrice=$('#priceColumn').value;
     const pc=isPrice && chosenPrice!==''?Number(chosenPrice):-1;
     if(isPrice&&(pc<0||pc===col||!Number.isInteger(pc)))
-      return toast('Для редактирования цены укажите отдельный столбец цены.');
-    if(!['trash','private','price'].includes(state.action))
-      return toast('Сначала выберите действие с товарами.');
+      return toast('Для изменения цены выберите колонку с ценой.');
     const seen=new Set(),rows=[];
     for(let i=1;i<data.length;i++){
-      const raw=clean(linkCell(data,i,col));
+      const raw=clean(linkCell(data,i,col,kind));
       if(!raw && !(isPrice&&clean(data[i]?.[pc])))continue;
       const row={excelRow:i+1,productLink:raw,id:'',name:'',status:'pending',
-        message:'',foundName:'',wpPostId:'',finished:'',action:state.action,
+        message:'',foundName:'',wpPostId:'',finished:'',action:draftAction,clearSale:draftClearSale,
         rawPrice:isPrice?clean(data[i]?.[pc]):'',price:'',cents:null,before:'',after:''};
       try{
         const p=parseProductLink(raw);
@@ -913,28 +957,114 @@
           const result=parseRegularPrice(row.rawPrice);
           row.price=result.value;row.cents=result.cents;
         }
-        if(seen.has(row.id))throw new Error('Дубликат product_link с ID '+row.id+'.');
+        if(seen.has(row.id))throw new Error('Дубликат: товар ID '+row.id+' уже есть выше в файле.');
         seen.add(row.id);
       }catch(e){row.status='skipped';row.message=e.message;}
       rows.push(row);
     }
-    if(!rows.length)return toast('В product_link нет ссылок.');
+    if(!rows.length)return toast('В файле нет строк с товарами.');
     const good=rows.filter(r=>r.status==='pending').length;
-    if(!good)return toast('Нет корректных ссылок на редактор товаров этого сайта.');
-    if(state.rows.length&&!confirm('Заменить прежнюю очередь для '+DOMAIN+'? Вы можете сначала скачать отчёт.'))return;
-    const chosenAction=state.action, chosenSettings={...state.settings};
-    state=defaults();state.action=chosenAction;
+    if(!good)return toast('Нет корректных ссылок на товары сайта '+DOMAIN+'. Проверьте, что ссылки ведут на этот сайт.');
+    if(state.rows.length&&!await ask({title:'Заменить текущую очередь?',ok:'Заменить',
+      html:'<p>Сейчас в очереди <b>'+state.rows.length+'</b> товаров (файл «'+esc(state.filename)+'»). Её результаты и журнал будут заменены.</p><p>Если нужен отчёт по ней — сначала нажмите «↓ Отчёт Excel».</p>'}))return;
+    if(!canEdit())return;
+    const chosenSettings={...state.settings};
+    state=defaults();state.action=draftAction;state.clearSale=draftClearSale;
     state.settings=Object.assign(state.settings,chosenSettings);state.filename=fileName;state.sheet=book.SheetNames[Number($('#sheet').value)];state.rows=rows;
     for(const r of rows){
       if(r.status!=='skipped')continue;
       state.logs.push({time:now(),level:'warn',id:r.id,row:r.excelRow,
-        message:'Пропуск ссылки '+r.productLink+': '+r.message});
+        message:'Пропуск строки '+r.excelRow+' ('+(r.productLink||'пусто')+'): '+r.message});
     }
     if(state.logs.length>MAX_LOGS)state.logs.splice(0,state.logs.length-MAX_LOGS);
-    log('info','Импорт '+fileName+': '+rows.length+' ссылок, к обработке '+good+', пропущено '+(rows.length-good)+'. Действие: '+actionName(state.action)+'.');
+    log('info','Импорт '+fileName+': '+rows.length+' строк, к обработке '+good+', пропущено '+(rows.length-good)+'. Действие: '+actionName(state.action)+
+      (isPrice?'; Sale price '+(state.clearSale?'очищается':'не меняется'):'')+'.');
     filter='all';$('#filter').value='all';
     sessionStorage.setItem(PREFIX+':ui:filter','all');
     setTab('queue');
+    toast('Загружено '+good+' товаров'+(rows.length-good?', пропущено '+(rows.length-good)+' (причины — фильтр «Пропущено»)':'')+'. Следующий шаг — «Проверить на сайте».');
+  }
+
+  // === Проверка на сайте до изменений: только GET, ничего не сохраняется ===
+  const STATUS_NAMES={publish:'опубликован',draft:'черновик',pending:'на проверке',private:'приватный',trash:'в корзине',future:'запланирован'};
+  async function preflight(){
+    if(checkJob){checkJob.cancel=true;return;}
+    if(!canEdit())return;
+    const rows=state.rows.filter(r=>r.status==='pending');
+    if(!rows.length)return toast('Нет ожидающих товаров для проверки.');
+    checkJob={cancel:false,done:0,total:rows.length};render();
+    let next=0,authError='';
+    const inspect=async r=>{
+      try{
+        const {doc}=await fastRequest(r.productLink);
+        const id=clean(doc.querySelector('#post_ID,input[name="post_ID"]')?.value);
+        const type=clean(doc.querySelector('#post_type,input[name="post_type"]')?.value)||
+          (doc.body?.classList.contains('post-type-product')?'product':'');
+        if(id!==r.id||type!=='product'){
+          r.check={missing:true,reason:'по ссылке открылся не товар ID '+r.id+(type?' (тип '+type+', ID '+(id||'—')+')':'')};
+          return;
+        }
+        const vis=privateVisibility(doc);
+        const status=clean(doc.querySelector('#original_post_status,#post_status')?.value);
+        r.foundName=clean(doc.querySelector('#title,input[name="post_title"]')?.value)||r.foundName;
+        r.check={status:vis.isPrivate&&status!=='trash'?'private':status,
+          regular:clean(doc.querySelector('#_regular_price')?.value),
+          sale:clean(doc.querySelector('#_sale_price')?.value),
+          sep:priceDecimal(doc)};
+      }catch(e){
+        const message=String(e?.message||e);
+        if(/авторизац|войти|wp-login/i.test(message)||[401,403].includes(e?.httpStatus)){authError=message;checkJob.cancel=true;return;}
+        if(/^WordPress:/.test(message)||e?.httpStatus===404)r.check={missing:true,reason:message};
+        else r.check={error:message};
+      }finally{
+        checkJob.done++;scheduleRender(250);
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(5,rows.length)},async()=>{
+      while(!checkJob.cancel&&next<rows.length)await inspect(rows[next++]);
+    }));
+    const cancelled=checkJob.cancel;
+    checkJob=null;
+    let missing=0,same=0,change=0,errors=0;
+    for(const r of rows){
+      const c=r.check;if(!c)continue;
+      if(c.missing){r.status='not_found';r.message='Проверка: '+c.reason;r.finished=now();missing++;}
+      else if(c.error)errors++;
+      else if(checkNoop(r))same++;
+      else change++;
+    }
+    if(!cancelled)state.checked=now();
+    log(missing||errors?'warn':'ok','Проверка на сайте'+(cancelled?' (прервана)':'')+': изменится '+change+', уже как нужно '+same+
+      ', не найдено '+missing+(errors?', не удалось проверить '+errors:'')+'. На сайте ничего не менялось.');
+    if(authError)toast('Проверка остановлена: '+authError+' Войдите в WordPress и повторите.');
+    else toast((cancelled?'Проверка прервана. ':'Проверка закончена. ')+'Изменится: '+change+', уже как нужно: '+same+', не найдено: '+missing+
+      (errors?', не удалось проверить: '+errors:'')+'. Колонка «Сейчас → станет» — в очереди.');
+    filter='all';$('#filter').value='all';setTab('queue');
+  }
+  // True when the product already matches the task (the run will skip it).
+  function checkNoop(r){
+    const c=r.check;if(!c||c.missing||c.error)return false;
+    if(r.action==='trash')return c.status==='trash';
+    if(r.action==='private')return c.status==='private';
+    let same=false;try{same=parseRegularPrice(c.regular).cents===r.cents;}catch{}
+    return same&&(r.clearSale===false||!c.sale);
+  }
+  function checkText(r){
+    const c=r.check;if(!c)return '';
+    if(c.missing)return '';
+    if(c.error)return '<small class="warnText">Не удалось проверить: '+esc(c.error)+'</small>';
+    const st=STATUS_NAMES[c.status]||c.status||'—';
+    let text;
+    if(r.action==='trash')text=c.status==='trash'?'Уже в корзине — изменений не будет':'Сейчас: '+st+' → <b>в корзину</b>';
+    else if(r.action==='private')text=c.status==='private'?'Уже приватный — изменений не будет':
+      c.status==='trash'?'<span class="bad">Товар в корзине — сделать приватным нельзя</span>':'Сейчас: '+st+' → <b>приватный</b>';
+    else{
+      const clearSale=r.clearSale!==false;
+      text=checkNoop(r)?'Цена уже '+esc(c.regular)+' — изменений не будет':
+        'Цена: '+esc(c.regular||'пусто')+' → <b>'+esc(formatPrice(r.cents,c.sep||','))+'</b>'+
+        (c.sale?(clearSale?' · скидка '+esc(c.sale)+' → <b>убрать</b>':' · скидка '+esc(c.sale)+' остаётся'):'');
+    }
+    return '<small class="checkText">'+text+'</small>';
   }
   function report(){
     if(!state.rows.length)return toast('Очередь пуста.');
@@ -967,7 +1097,7 @@
     ws['!cols']=[{wch:26},{wch:14},{wch:20},{wch:14},{wch:100}];
     XLSX.utils.book_append_sheet(wb,ws,'Журнал');
     const safe=(state.filename||'products').replace(/\.(xlsx|xls|csv)$/i,'').replace(/[\\/:*?"<>|]/g,'_');
-    XLSX.writeFile(wb,safe+'_'+DOMAIN+'_product_manager_result.xlsx');
+    XLSX.writeFile(wb,safe+'_'+DOMAIN+'_steam_site_editor_result.xlsx');
     log('info','Отчёт по ссылкам product_link скачан.');
   }
   function downloadLog() {
@@ -975,7 +1105,7 @@
       'ID '+(x.id||'—'),x.message].join(' | ')).join('\n');
     const blob=new Blob([text],{type:'text/plain;charset=utf-8'});
     const url=URL.createObjectURL(blob),a=document.createElement('a');
-    a.href=url;a.download='product_manager_log_'+DOMAIN+'.txt';a.click();
+    a.href=url;a.download='steam_site_editor_log_'+DOMAIN+'.txt';a.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
 
@@ -1014,6 +1144,19 @@
     if(!Number.isSafeInteger(cents))throw new Error('Слишком большая цена.');
     return {value:whole+(fract?','+fract.padEnd(2,'0'):''),cents};
   }
+  // WooCommerce prints its price decimal separator (Settings → General) as
+  // "mon_decimal_point" in the admin scripts. A wrong separator can turn 18,60 into 1860.
+  function priceDecimal(doc){
+    for(const script of doc.querySelectorAll('script:not([src])')){
+      const m=(script.textContent||'').match(/"mon_decimal_point"\s*:\s*"([.,])"/);
+      if(m)return m[1];
+    }
+    return '';
+  }
+  function formatPrice(cents,sep){
+    const whole=Math.floor(cents/100),fract=cents%100;
+    return fract?whole+sep+String(fract).padStart(2,'0'):String(whole);
+  }
 
 
   // === Fast mode: bounded same-origin fetch workers; no page navigation or image loading. ===
@@ -1029,7 +1172,7 @@
     if(!fastPaintTimer){
       fastPaintTimer=setTimeout(()=>{
         fastPaintTimer=null;
-        try{render();}catch(e){console.error('[Product Manager: fast UI]',e);}
+        try{render();}catch(e){console.error('[Steam Site Editor: fast UI]',e);}
       },250);
     }
   }
@@ -1058,8 +1201,9 @@
       '['+actionName(row.action)+'] '+message+
       (elapsed?' ('+(elapsed/1000).toFixed(2)+' с)':''),row);
     if(state.mode==='one'&&state.runCount>=1){
-      state.running=false;state.paused=true;
+      state.running=false;state.paused=true;state.tested=true;
       fastLog('info','Тест одного товара завершён. Остальная очередь не затронута.',row,true);
+      notifyDone(true);
     }
   }
   function fastUrlAllowed(raw){
@@ -1149,20 +1293,7 @@
     const type=clean(doc.querySelector('#post_type,input[name="post_type"]')?.value)||
       (doc.body?.classList.contains('post-type-product')?'product':'');
     if(id!==row.id||type!=='product')return {confirmed:false,reason:'нет редактора с ожидаемым ID'};
-    if(kind==='price'){
-      const regular=doc.querySelector('#_regular_price'),sale=doc.querySelector('#_sale_price');
-      row.after=clean(regular?.value);
-      row.saleAfter=clean(sale?.value);
-      if(!regular||!sale)
-        return {confirmed:false,reason:'не найдены сохранённые поля Regular price / Sale price'};
-      let regularMatches=false;
-      try{regularMatches=parseRegularPrice(row.after).cents===row.cents;}
-      catch{/* field is empty or malformed */}
-      if(regularMatches&&row.saleAfter==='')
-        return {confirmed:true,detail:'Regular price: '+row.after+'; Sale price пустая'};
-      return {confirmed:false,reason:'Regular price ожидалась '+row.price+', получено '+(row.after||'пусто')+
-        '; Sale price должна быть пустой, получено '+(row.saleAfter||'пусто')};
-    }
+    if(kind==='price')return priceResult(row,doc);
     const info=privateVisibility(doc);
     return info.id===row.id&&info.type==='product'&&info.isPrivate?
       {confirmed:true,detail:'Visibility Private'}:
@@ -1224,29 +1355,33 @@
       const editor=fastEditor(row,doc);
       const payload=fastPayload(row,editor);
       if(row.action==='price'){
+        const clearSale=row.clearSale!==false;
         const field=editor.form.querySelector('#_regular_price');
         const sale=editor.form.querySelector('#_sale_price');
         if(!field||field.disabled||field.name!=='_regular_price')
           throw new Error('Отсутствует редактируемое поле _regular_price.');
-        if(!sale||sale.disabled||sale.name!=='_sale_price')
+        if(clearSale&&(!sale||sale.disabled||sale.name!=='_sale_price'))
           throw new Error('Отсутствует редактируемое поле _sale_price; изменение цены остановлено.');
         if(!Number.isSafeInteger(row.cents)||!row.price)
           throw new Error('В Excel нет корректной цены.');
         row.before=clean(field.value);
-        row.saleBefore=clean(sale.value);
+        row.saleBefore=clean(sale?.value);
         let regularMatches=false;
         try{regularMatches=parseRegularPrice(row.before).cents===row.cents;}
         catch{/* allow replacing a blank existing price */}
-        if(regularMatches&&!row.saleBefore){
-          row.after=row.before;row.saleAfter='';
+        if(regularMatches&&(!clearSale||!row.saleBefore)){
+          row.after=row.before;row.saleAfter=row.saleBefore;
           return fastFinish(row,'unchanged','Regular price уже '+row.before+
-            ', Sale price пустая. Update не требуется.',performance.now()-started);
+            (clearSale?', Sale price пустая':'')+'. Update не требуется.',performance.now()-started);
         }
-        payload.set('_regular_price',row.price);
-        payload.set('_sale_price','');
+        const sep=priceDecimal(doc);
+        const value=formatPrice(row.cents,sep||',');
+        payload.set('_regular_price',value);
+        if(clearSale)payload.set('_sale_price','');
         fastLog('info','Поток '+worker+' · ID '+row.id+': Regular price '+
-          (row.before||'(пусто)')+' → '+row.price+
-          '; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто).',row);
+          (row.before||'(пусто)')+' → '+value+
+          (clearSale?'; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто)':'; Sale price не меняется')+
+          '. Разделитель копеек: «'+(sep||'не найден, запятая')+'».',row);
       }else if(row.action==='private'){
         const info=privateVisibility(doc);
         if(info.isPrivate)
@@ -1268,8 +1403,8 @@
       if(confirmation.confirmed)
         fastFinish(row,'done',row.action==='price'?
           'Regular price сохранена: '+(row.before||'(пусто)')+' → '+
-            (row.after||row.price)+'; Sale price очищена'+
-            (row.saleBefore?' (была '+row.saleBefore+')':'')+'.':
+            (row.after||row.price)+(row.clearSale!==false?'; Sale price очищена'+
+            (row.saleBefore?' (была '+row.saleBefore+')':''):'')+'.':
           'Visibility Private подтверждена после Update.',
           performance.now()-started);
       else fastFinish(row,'unconfirmed','Update выполнен, но сохранение не подтверждено: '+
@@ -1321,39 +1456,38 @@
           if(!state.rows.some(r=>r.status==='pending')&&!fastActive.size){
             state.running=false;state.paused=false;
             fastLog('ok','Быстрая обработка файла завершена. Можно скачать Excel-отчёт.',null,true);
-            release();return;
+            release();notifyDone(false);return;
           }
           fastPump();
         });
     }
     fastSave();
   }
-  function fastStart(one=false){
+  async function fastStart(one=false){
     if(fastActive.size||busy||moving)return toast('Дождитесь завершения текущих запросов.');
     readState();
-    if(!state.rows.length)return toast('Сначала импортируйте Excel.');
-    if(!['trash','private','price'].includes(state.action))
-      return toast('Выберите действие с товарами.');
+    if(!state.rows.length)return toast('Сначала загрузите Excel во вкладке «Импорт».');
+    if(!ACTIONS.includes(state.action))
+      return toast('У очереди не выбрано действие. Загрузите Excel заново.');
     const ready=state.rows.filter(r=>r.status==='pending');
-    if(!ready.length)return toast('Нет ожидающих товаров.');
-    if(ready.some(r=>r.action&&r.action!==state.action))
-      return toast('Действие в очереди отличается от выбранного. Импортируйте Excel снова.');
+    if(!ready.length)return toast('Нет ожидающих товаров. Загрузите новый Excel или нажмите «Повторить ошибки».');
     if(state.action==='price'&&ready.some(r=>!r.price||!Number.isSafeInteger(r.cents)))
       return toast('В очереди есть товары без корректной цены.');
+    const ok=await ask({title:one?'Быстрый тест на одном товаре':'Запустить быструю обработку?',danger:state.action==='trash',
+      ok:one?'Проверить 1 товар':'Запустить',
+      html:'<p>Сайт: <b>'+esc(DOMAIN)+'</b><br>Действие: <b>'+esc(actionName(state.action))+'</b><br>'+
+        (one?'Товар: <b>'+esc(ready[0].foundName||'ID '+ready[0].id)+'</b>':
+          'Товаров: <b>'+ready.length+'</b> · параллельных запросов: <b>'+state.settings.workers+'</b>')+'</p>'+
+        (state.action==='price'?'<p>Sale price: <b>'+(state.clearSale?'будет очищена':'не меняется')+'</b></p>':'')+
+        (!one&&!state.tested?'<p class="warn">Вы ещё не делали тест на одном товаре. Рекомендуем сначала нажать «Тест: 1 товар».</p>':'')+
+        '<p><small>Быстрый режим: карточки не открываются, изменения отправляются запросами прямо из этой вкладки.</small></p>'});
+    if(!ok||fastActive.size||busy||moving||state.running)return;
     if(!claim())return;
-    if(!confirm(one?
-      'Быстрый тест одного товара? Запросы будут отправлены прямо в wp-admin.\n'+
-        'ID '+ready[0].id+' · '+actionName(state.action):
-      'Запустить быструю обработку '+ready.length+' товаров?\n'+
-        'Параллельность: '+state.settings.workers+
-        '\nДействие: '+actionName(state.action)+
-        '\nКарточки и изображения не открываются. Сначала рекомендуется тест одного товара.')){
-      release();return;
-    }
     fastErrors=0;fastLimit=Math.min(10,Math.max(1,Number(state.settings.workers)||5));
     state.mode=one?'one':'batch';state.runCount=0;
     state.running=true;state.paused=false;state.owner=tabId;
     state.phase='fast';state.index=-1;
+    state.run={at:Date.now(),base:processedCount()};
     if(!state.started)state.started=now();
     fastLog('info','Быстрый режим: '+(one?'тест 1 товара':'массовая обработка')+
       '; потоков '+(one?1:fastLimit)+'; '+actionName(state.action)+
@@ -1388,21 +1522,262 @@
     }
   }
 
-  const CSS = [
-    ':host{all:initial;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182438;color-scheme:light}',
-    '*{box-sizing:border-box}button,input,select{font:inherit}button{cursor:pointer;border:1px solid #d9e1eb;border-radius:9px;padding:8px 12px;background:#fff;color:#26354c;font-weight:600}button:hover{background:#f0f4fa}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #4f7df3;outline-offset:2px}',
-    '.panel{position:fixed;right:22px;bottom:20px;width:710px;height:650px;max-width:calc(100vw - 24px);max-height:calc(100vh - 40px);background:white;box-shadow:0 18px 70px #0f233b40;border:1px solid #dae2ee;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;resize:both;pointer-events:auto}',
-    '.panel.full{inset:24px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}',
-    '.head{background:#14263e;color:white;padding:16px 18px;display:flex;align-items:center;gap:12px;cursor:move;touch-action:none;user-select:none}.logo{height:36px;width:36px;background:#4275ed;display:grid;place-items:center;border-radius:10px;font-size:18px;font-weight:800}.head b{font-size:16px;letter-spacing:.2px}.head small{color:#b1c2d9;display:block;font-size:11px}.head .spacer{flex:1}.icon{background:#ffffff13;color:#fff;border-color:#ffffff22;padding:4px 9px}',
-    '.body{display:flex;flex-direction:column;min-height:0;flex:1}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:14px 16px 10px}.card{border:1px solid #e4eaf2;border-radius:10px;padding:9px 12px;background:#fafbfd}.card b{display:block;font-size:21px;line-height:1.25}.card span{font-size:11px;color:#68778c}.card.done b{color:#16835e}.card.bad b{color:#bd4f39}',
-    '.progress{height:5px;background:#eaf0f8;margin:0 16px;border-radius:5px;overflow:hidden}.progress i{height:100%;display:block;background:#4076ed;transition:width .3s}.current{padding:10px 16px;display:flex;gap:8px;align-items:center;color:#586b83;min-height:42px}.dot{height:8px;width:8px;background:#93a1b3;border-radius:50%;flex:none}.dot.run{background:#3974ee;box-shadow:0 0 0 4px #e5edff}.current span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.operation{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 16px 12px;padding:11px 12px;background:#f4f7fc;border:1px solid #dce6f3;border-radius:10px}.operation label{font-weight:750;font-size:12px;color:#31445c}.operation select{flex:1;min-width:200px}.operation small{flex-basis:100%;color:#6b7b92;font-size:11px}.actions{display:flex;gap:7px;flex-wrap:wrap;padding:0 16px 12px}.primary{background:#3468df!important;border-color:#3468df!important;color:white}.danger{color:#b04439;border-color:#eabcb6;background:#fff7f6}.tabs{display:flex;gap:18px;overflow:auto;flex-shrink:0;padding:0 16px;border-bottom:1px solid #e4eaf2}.tabs button{flex-shrink:0;border:0;border-radius:0;padding:10px 0;color:#7a889a;background:none;font-size:12px}.tabs button.on{color:#265cce;border-bottom:2px solid #3468df}',
-    '.view{padding:12px 16px;min-height:0;flex:1;overflow:auto}.hidden{display:none!important}.tools{display:flex;gap:8px;margin-bottom:10px}input,select{border:1px solid #dce3ed;border-radius:8px;background:#fff;padding:8px;color:#22324a;min-width:0}input[type=search]{flex:1}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;letter-spacing:.5px;padding:8px 6px;background:#f7f9fc;position:sticky;top:0}td{padding:10px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}tr.currentrow{background:#eff5ff}td .title{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}td small{color:#8290a2;display:block;font-size:10px;overflow-wrap:anywhere}.badge{font-size:10px;padding:3px 7px;border-radius:6px;display:inline-block;white-space:nowrap;background:#eef2f7;color:#62738a}.badge.done{background:#e4f5ec;color:#147c55}.badge.bad{background:#fff0e8;color:#b24b28}.badge.uncertain{background:#fff6dc;color:#956400}.badge.work{background:#e7efff;color:#2b62ce}',
-    '.foot{padding:10px 16px;border-top:1px solid #e4eaf2;display:flex;align-items:center;gap:8px;background:#fafbfd;font-size:11px;color:#7a889a}.foot span:first-child{flex:1}.foot button{padding:4px 8px;font-size:11px}.empty{text-align:center;padding:28px 16px;color:#77869b}.empty b{display:block;color:#31435c;font-size:16px;margin-bottom:6px}.drop{border:2px dashed #c4d2e9;border-radius:12px;text-align:center;padding:20px;margin:4px 0 12px;background:#f7faff}.drop.over{border-color:#3468df;background:#eaf1ff}.drop label{cursor:pointer;color:#2b63d4;font-weight:700}.drop small{display:block;margin-top:5px;color:#7b8a9e}.mapping{display:grid;grid-template-columns:120px 1fr;gap:8px;align-items:center}.mapping label{color:#61728a}.hint{font-size:12px;color:#6d7e94;margin:10px 0}.logline{display:grid;grid-template-columns:80px 80px 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f6;font-size:11px;overflow-wrap:anywhere}.logline.error{color:#a83f2f}.logline.ok{color:#147c55}.logline.warn{color:#955e0d}',
-    '.pill{position:fixed;right:22px;bottom:20px;border-radius:14px;background:#14263e;color:#fff;padding:12px 18px;box-shadow:0 8px 30px #0f233b40;pointer-events:auto}.pill:hover{background:#24466b;color:white}.notice{position:absolute;bottom:54px;left:16px;right:16px;z-index:8;padding:12px;background:#fff7e7;border:1px solid #e3cdab;border-radius:10px;color:#75551f;box-shadow:0 6px 20px #0002}.notice button{float:right;padding:0 6px;margin-right:5px}.help h3{font-size:13px;color:#263d5c}.help p,.help li{font-size:12px;color:#61728a}.help ol{padding-left:20px}.setting{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #edf1f6}.setting input[type=number]{width:80px}.setting small{display:block;color:#7a899c}',
-    '.logfilters{display:grid;grid-template-columns:minmax(0,1fr) 160px 120px;gap:8px}.logsummary{justify-content:space-between;align-items:center;color:#64758c;font-size:11px}.loglist{display:grid;gap:5px}.logline{grid-template-columns:85px 145px 1fr!important;gap:8px;background:#f9fbff;border:1px solid #e5ebf4;border-radius:9px;padding:10px 12px!important;color:#324960;font-size:12px!important}.logline>span:last-child{line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}.logline time{color:#657a95;font-variant-numeric:tabular-nums}.logtitle{display:block;color:#728096;overflow-wrap:anywhere;font-size:10px;line-height:1.4}.logline.warn{border-left:3px solid #c8942a}.logline.error{border-left:3px solid #b55346}.logline.ok{border-left:3px solid #4c9a73}@media(max-width:550px){.logfilters{grid-template-columns:1fr 1fr}.logfilters input{grid-column:1/-1}.logline{grid-template-columns:70px 100px 1fr!important;padding:8px!important}}',
-    '@media(max-width:550px){.panel{right:8px;bottom:8px;max-width:calc(100vw - 16px)}.stats{gap:4px}.card{padding:7px}.tabs{gap:12px}.actions button{font-size:11px;padding:7px}}'
-  ].join('');
+  const CSS = `
+:host{all:initial;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182438;color-scheme:light}
+*{box-sizing:border-box}button,input,select{font:inherit}
+button{cursor:pointer;border:1px solid #d9e1eb;border-radius:9px;padding:8px 12px;background:#fff;color:#26354c;font-weight:600}
+button:hover{background:#f0f4fa}button:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #4f7df3;outline-offset:2px}
+.panel{position:fixed;right:22px;bottom:20px;width:760px;height:740px;max-width:calc(100vw - 24px);max-height:calc(100vh - 40px);background:#fff;box-shadow:0 18px 70px #0f233b40;border:1px solid #dae2ee;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;resize:both;pointer-events:auto}
+.panel.full{inset:24px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}
+.panel.standalone{inset:0!important;width:auto!important;height:auto!important;max-width:none;max-height:none;border-radius:0;border:0;resize:none;box-shadow:none;background:#f3f6fb}
+.panel.standalone .body{width:100%;max-width:1100px;margin:0 auto;background:#fff;border-left:1px solid #e4eaf2;border-right:1px solid #e4eaf2}
+.head{background:#14263e;color:#fff;padding:14px 18px;display:flex;align-items:center;gap:10px;cursor:move;touch-action:none;user-select:none}
+.standalone .head{cursor:default}
+.logo{height:36px;width:36px;background:#4275ed;display:grid;place-items:center;border-radius:10px;font-size:18px;font-weight:800;flex:none}
+.head b{font-size:16px;letter-spacing:.2px}.head small{color:#b1c2d9;display:block;font-size:11px}.head .spacer{flex:1}
+.icon{background:#ffffff13;color:#fff;border-color:#ffffff22;padding:5px 10px;font-size:12px}.icon:hover{background:#ffffff26}
+.body{display:flex;flex-direction:column;min-height:0;flex:1}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px 16px 8px}
+.card{border:1px solid #e4eaf2;border-radius:10px;padding:6px 12px;background:#fafbfd}.card b{display:block;font-size:19px;line-height:1.25}.card span{font-size:11px;color:#68778c}
+.card.done b{color:#16835e}.card.bad b{color:#bd4f39}
+.progress{height:5px;background:#eaf0f8;margin:0 16px;border-radius:5px;overflow:hidden}.progress i{height:100%;display:block;background:#4076ed;transition:width .3s}
+.current{padding:9px 16px;display:flex;gap:8px;align-items:center;color:#586b83;min-height:40px}
+.dot{height:8px;width:8px;background:#93a1b3;border-radius:50%;flex:none}.dot.run{background:#3974ee;box-shadow:0 0 0 4px #e5edff}
+.current span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.steps{display:flex;gap:6px;padding:0 16px 10px;margin:0;list-style:none}
+.steps li{flex:1;min-width:0;font-size:10px;padding:5px 8px;border-radius:8px;background:#f1f4f9;color:#7a889a;cursor:pointer;border:1px solid transparent;line-height:1.35}
+.steps li b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.steps li.done{background:#e4f5ec;color:#147c55}.steps li.now{background:#e7efff;color:#2559c9;border-color:#9bb6f3}
+.nexthint{margin:0 16px 10px;padding:9px 12px;border-radius:10px;background:#fffaf0;border:1px solid #efdcb4;color:#6b5521;display:flex;gap:10px;align-items:center;font-size:12px}
+.nexthint span{flex:1}.nexthint button{flex:none}
+.actions{display:flex;gap:6px;flex-wrap:wrap;padding:0 16px 10px}.actions button{padding:7px 11px;font-size:12px}
+.primary{background:#3468df!important;border-color:#3468df!important;color:#fff!important}
+.danger{color:#b04439;border-color:#eabcb6;background:#fff7f6}
+.dangerSolid{background:#c2412f!important;border-color:#c2412f!important;color:#fff!important}
+.tabs{display:flex;gap:18px;overflow:auto;flex-shrink:0;padding:0 16px;border-bottom:1px solid #e4eaf2}
+.tabs button{flex-shrink:0;border:0;border-radius:0;padding:10px 0;color:#7a889a;background:none;font-size:12px}
+.tabs button.on{color:#265cce;border-bottom:2px solid #3468df}
+.view{padding:12px 16px;min-height:0;flex:1;overflow:auto}.hidden{display:none!important}
+.tools{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+input,select{border:1px solid #dce3ed;border-radius:8px;background:#fff;padding:8px;color:#22324a;min-width:0}input[type=search]{flex:1}
+table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:12px}
+th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;letter-spacing:.5px;padding:8px 6px;background:#f7f9fc;position:sticky;top:0}
+td{padding:9px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}tr.currentrow{background:#eff5ff}
+td .title{font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td small{color:#8290a2;display:block;font-size:10px;overflow-wrap:anywhere}
+.badge{font-size:10px;padding:3px 7px;border-radius:6px;display:inline-block;white-space:nowrap;background:#eef2f7;color:#62738a}
+.badge.done{background:#e4f5ec;color:#147c55}.badge.bad{background:#fff0e8;color:#b24b28}.badge.uncertain{background:#fff6dc;color:#956400}.badge.work{background:#e7efff;color:#2b62ce}
+.foot{padding:9px 16px;border-top:1px solid #e4eaf2;display:flex;align-items:center;gap:8px;background:#fafbfd;font-size:11px;color:#7a889a}
+.foot span:first-child{flex:1}.foot button{padding:4px 8px;font-size:11px}
+.empty{text-align:center;padding:28px 16px;color:#77869b}.empty b{display:block;color:#31435c;font-size:16px;margin-bottom:6px}
+.drop{border:2px dashed #c4d2e9;border-radius:12px;text-align:center;padding:18px;margin:4px 0 12px;background:#f7faff}
+.drop.over{border-color:#3468df;background:#eaf1ff}.drop label{cursor:pointer;color:#2b63d4;font-weight:700}.drop small{display:block;margin-top:5px;color:#7b8a9e}
+.mapping{display:grid;grid-template-columns:130px 1fr;gap:8px;align-items:center}.mapping label{color:#61728a}
+.previewbox{background:#f6f8fc;padding:10px;border-radius:9px;margin:10px 0;font-size:12px;overflow-wrap:anywhere}
+.hint{font-size:12px;color:#6d7e94;margin:10px 0}
+h4.step{margin:6px 0 8px;font-size:13px;color:#263d5c}h4.step+*{margin-top:0}h4.step:not(:first-child){margin-top:16px}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.choice{border:1px solid #dce3ed;border-radius:10px;padding:10px;cursor:pointer;display:block}
+.choice input{margin:0 6px 0 0;vertical-align:-2px}.choice.on{border-color:#3468df;background:#eef3ff}
+.choice small{display:block;color:#6b7b92;font-size:11px;margin-top:4px}
+.check{display:block;margin-top:10px;padding:9px 12px;border:1px solid #e4eaf2;border-radius:10px;background:#fafbfd;cursor:pointer}
+.check small{display:block;color:#6b7b92;font-size:11px;margin:3px 0 0 22px}
+.setting{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #edf1f6}.setting>div{flex:1}
+.setting input[type=number]{width:80px}.setting small{display:block;color:#7a899c}
+.logfilters{display:grid;grid-template-columns:minmax(0,1fr) 160px 120px;gap:8px}
+.logsummary{justify-content:space-between;align-items:center;color:#64758c;font-size:11px}
+.loglist{display:grid;gap:5px}
+.logline{display:grid;grid-template-columns:85px 145px 1fr;gap:8px;background:#f9fbff;border:1px solid #e5ebf4;border-radius:9px;padding:9px 12px;color:#324960;font-size:12px}
+.logline>span:last-child{line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}.logline time{color:#657a95;font-variant-numeric:tabular-nums}
+.logtitle{display:block;color:#728096;overflow-wrap:anywhere;font-size:10px;line-height:1.4}
+.logline.warn{border-left:3px solid #c8942a}.logline.error{border-left:3px solid #b55346;color:#a83f2f}.logline.ok{border-left:3px solid #4c9a73}
+.pill{position:fixed;right:22px;bottom:20px;border-radius:14px;background:#14263e;color:#fff;padding:11px 18px;box-shadow:0 8px 30px #0f233b40;pointer-events:auto;border:0;max-width:calc(100vw - 44px)}
+.pill:hover{background:#24466b;color:#fff}.pill.remote{background:#4b3a8c}.pill.remote:hover{background:#5d4aa6}
+.popover{position:fixed;right:22px;bottom:74px;width:min(380px,calc(100vw - 44px));background:#fff;border:1px solid #dae2ee;border-radius:12px;box-shadow:0 12px 40px #0f233b40;padding:14px 16px;pointer-events:auto}
+.popover p{margin:0 0 10px;color:#4d607a;font-size:12px}.popover .row{display:flex;gap:8px;flex-wrap:wrap}
+.notice{position:fixed;right:22px;bottom:78px;width:min(440px,calc(100vw - 44px));z-index:60;padding:12px;background:#fff7e7;border:1px solid #e3cdab;border-radius:10px;color:#75551f;box-shadow:0 6px 20px #0002;pointer-events:auto}
+.notice button{float:right;padding:0 6px;margin-left:8px}
+.overlay{position:absolute;inset:0;z-index:40;background:#14263ecc;display:grid;place-items:center;padding:16px}
+.dialog{background:#fff;border-radius:14px;max-width:540px;width:100%;max-height:100%;overflow:auto;padding:20px 22px;box-shadow:0 20px 60px #0006}
+.dialog h2{margin:0 0 8px;font-size:17px;color:#14263e}.dialog p,.dialog li{color:#4d607a}.dialog ol{padding-left:20px}.dialog li{margin-bottom:6px}
+.dialog .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}.dialog .row .space{flex:1}
+.warn{background:#fff6dc;color:#7a5600;padding:8px 10px;border-radius:8px}
+.bad{color:#b24b28}.warnText{color:#956400!important}.checkText{color:#2b5bbf!important;font-size:11px!important}
+.summary{background:#f4f7fc;border:1px solid #dce6f3;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#40546e}
+details.hi{border:1px solid #e4eaf2;border-radius:10px;padding:8px 12px;margin-bottom:8px}
+details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,details.hi li{font-size:12px;color:#55677f}details.hi ol,details.hi ul{padding-left:20px}
+#sitesView h3{font-size:13px;color:#2c405c}#sitesView a{color:#2863da}tr.here{background:#eff5ff}
+@media(max-width:620px){.panel{right:8px;bottom:8px;max-width:calc(100vw - 16px)}.stats{grid-template-columns:repeat(2,1fr);gap:4px}.choices{grid-template-columns:1fr}.steps li b{font-size:10px}.tabs{gap:12px}.actions button{font-size:11px;padding:7px}.logfilters{grid-template-columns:1fr 1fr}.logfilters input{grid-column:1/-1}.logline{grid-template-columns:70px 100px 1fr}}
+`;
+  const HELP_HTML=`
+<details class="hi" open><summary>Как начать — 5 шагов</summary><ol>
+<li><b>Действие.</b> Во вкладке «Импорт» выберите: в корзину, сделать приватным или изменить цену.</li>
+<li><b>Файл.</b> Скачайте шаблон Excel, заполните и перетащите его в панель. Нажмите «Загрузить в очередь».</li>
+<li><b>Проверка.</b> «🔍 Проверить на сайте» — скрипт только читает карточки и показывает «сейчас → станет». Ненайденные товары сразу помечаются.</li>
+<li><b>Тест.</b> «Тест: 1 товар» — обработается один товар. Откройте его на сайте и убедитесь, что всё верно.</li>
+<li><b>Запуск.</b> «▶ Начать». В конце скачайте «↓ Отчёт Excel».</li></ol></details>
+<details class="hi"><summary>Какой нужен Excel</summary><ul>
+<li>Первая строка — заголовки. Обязательна колонка <b>product_link</b> — ссылка на редактор товара: <code>https://сайт/wp-admin/post.php?post=12345&amp;action=edit</code>.</li>
+<li>Вместо ссылки можно дать колонку <b>ID</b> с номером товара — ссылка соберётся сама.</li>
+<li>Для изменения цены нужна колонка <b>price</b> (или «цена»). Подходят 18,60 · 18.60 · €18,60 · 1 299,00. Колонку цены можно выбрать вручную.</li>
+<li>Строки со ссылками на другой сайт, без ID и повторы одного товара пропускаются — их видно в фильтре «Пропущено».</li></ul></details>
+<details class="hi"><summary>Что делает каждое действие</summary><ul>
+<li><b>В корзину</b> — кнопка Move to Trash в карточке. Товар можно восстановить из корзины WordPress.</li>
+<li><b>Сделать приватным</b> — Visibility: Private → Update. Товар пропадает с витрины, но остаётся в админке.</li>
+<li><b>Изменить цену</b> — Regular price из Excel → Update. Галочка «Очищать Sale price» убирает скидочную цену; без галочки скидка не трогается. Разделитель копеек (запятая или точка) скрипт берёт из настроек WooCommerce сайта.</li>
+<li>Если товар уже в нужном состоянии, Update не нажимается — статус «Без изменений» / «Выполнено».</li></ul></details>
+<details class="hi"><summary>Отдельная вкладка</summary><p>Кнопка «⧉ Отдельная вкладка» в шапке открывает панель в своей вкладке на весь экран. В заголовке этой вкладки виден прогресс, например «[45/200]». Пока она открыта, на остальных страницах wp-admin панель свёрнута в кнопку «открыт в отдельной вкладке» и не мешает работать. Закрыли отдельную вкладку — через несколько секунд всё возвращается как было.</p></details>
+<details class="hi"><summary>Режимы: совместимый и быстрый</summary><ul>
+<li><b>Совместимый</b> (по умолчанию) — вкладка сама открывает карточку каждого товара и нажимает кнопки, как человек. Медленнее, но работает везде. Не закрывайте вкладку до конца.</li>
+<li><b>Быстрый</b> — 1–10 товаров одновременно, без открытия карточек и картинок. Включается во вкладке «Настройки». Сначала сделайте тест на 1 товаре. Если сервер перегружен (ошибки 429/502/503), скрипт сам снижает число потоков.</li></ul></details>
+<details class="hi"><summary>Статусы товаров</summary><ul>
+<li><b>Выполнено</b> / <b>Без изменений</b> — всё в порядке.</li>
+<li><b>Не найден</b> — по ссылке нет товара. <b>Ошибка</b> — изменение не делалось. Обе группы можно вернуть в очередь кнопкой «↻ Повторить ошибки».</li>
+<li><b>Не подтверждено</b> — запрос на изменение ушёл, но скрипт не увидел результат. Такие товары проверьте вручную: повторно скрипт их не меняет, чтобы ничего не сделать дважды.</li>
+<li><b>Пропущен</b> — строка Excel с неверной ссылкой или повтор.</li></ul></details>
+<details class="hi"><summary>Безопасность</summary><ul>
+<li>После перезагрузки страницы Update и Trash повторно не отправляются никогда.</li>
+<li>Очередь одного сайта обрабатывает только одна вкладка. Очереди разных сайтов независимы.</li>
+<li>Если сессия WordPress закончилась, обработка встаёт на паузу. Войдите снова и нажмите «▶ Продолжить».</li>
+<li>«■ Стоп» не теряет результаты: продолжить можно в любой момент.</li></ul></details>
+<details class="hi"><summary>Сайты</summary><p>Скрипт работает на сайтах из вкладки «Сайты». Добавить новый сайт можно там же или через меню Tampermonkey на странице wp-admin этого сайта: «Включить ${APP} на …». Код править не нужно.</p></details>`;
+
+  let askResolve=null;
+  function ask({title,html,ok='OK',cancel='Отмена',danger=false}){
+    if(askResolve)askResolve(false);
+    showPanel(false);
+    $('#dialog').innerHTML='<h2>'+esc(title)+'</h2>'+html+
+      '<div class="row"><button id="askNo">'+esc(cancel)+'</button><button id="askYes" class="'+(danger?'dangerSolid':'primary')+'">'+esc(ok)+'</button></div>';
+    $('#modal').classList.remove('hidden');
+    return new Promise(resolve=>{
+      const done=value=>{if(askResolve!==finish)return;askResolve=null;$('#modal').classList.add('hidden');resolve(value);};
+      const finish=done;askResolve=finish;
+      $('#askNo').onclick=()=>done(false);
+      $('#askYes').onclick=()=>done(true);
+      $('#askYes').focus();
+    });
+  }
+  function fmtDuration(ms){
+    const sec=Math.max(1,Math.round(ms/1000));
+    if(sec<60)return sec+' с';
+    const min=Math.round(sec/60);
+    if(min<60)return min+' мин';
+    return Math.floor(min/60)+' ч '+(min%60)+' мин';
+  }
+  function etaText(){
+    if(!state.running||!state.run)return '';
+    const doneNow=processedCount()-state.run.base;
+    const left=state.rows.filter(r=>!TERMINAL.has(r.status)).length;
+    if(doneNow<2||!left)return '';
+    return '≈ '+fmtDuration((Date.now()-state.run.at)/doneNow*left);
+  }
+  function progressLine(){
+    if(!state.rows.length)return '';
+    const p=processedCount()+'/'+state.rows.length;
+    if(state.running){const eta=etaText();return p+(eta?' · '+eta:'');}
+    return (state.paused&&state.rows.some(r=>r.status==='pending')?'пауза · ':'')+p;
+  }
+  function notifyDone(test){
+    const c=s=>state.rows.filter(r=>r.status===s).length;
+    const issues=c('failed')+c('not_found')+c('unconfirmed');
+    const text=test?'Тест на 1 товаре завершён. Откройте товар на сайте и проверьте; если всё верно — нажмите «▶ Начать».':
+      'Готово: выполнено '+(c('done')+c('unchanged'))+' из '+state.rows.length+
+      (issues?', требуют внимания '+issues:'')+'. Скачайте отчёт Excel.';
+    setTimeout(()=>toast(text),50);
+    if((document.hidden||!IS_STANDALONE)&&typeof GM_notification==='function'){
+      try{GM_notification({title:APP+' · '+DOMAIN,text,timeout:20000});}catch{/* notifications are optional */}
+    }
+  }
+  function downloadTemplate(){
+    if(typeof XLSX==='undefined')return toast('Библиотека XLSX недоступна.');
+    const link=id=>location.origin+'/wp-admin/post.php?post='+id+'&action=edit';
+    const wb=XLSX.utils.book_new();
+    const ws=XLSX.utils.aoa_to_sheet([['product_link','price'],[link(12345),'18,60'],[link(12346),'24.99'],[link(12347),'€9,90']]);
+    ws['!cols']=[{wch:72},{wch:12}];
+    XLSX.utils.book_append_sheet(wb,ws,'Товары');
+    const info=XLSX.utils.aoa_to_sheet([
+      ['Колонка','Что писать','Когда нужна'],
+      ['product_link','Ссылка на редактор товара: откройте товар в админке и скопируйте адрес (…/wp-admin/post.php?post=12345&action=edit)','Всегда (или колонка ID)'],
+      ['ID','Вместо product_link можно дать номер товара — число из адреса post=12345. Назовите колонку ID','Если нет ссылок'],
+      ['price','Новая Regular price: 18,60 или 18.60, можно со знаком €. Не больше 2 знаков после запятой','Только для действия «Изменить цену»'],
+      [],
+      ['Примеры на листе «Товары» замените своими данными. Для «В корзину» и «Сделать приватным» колонку price можно удалить.'],
+      ['Одна строка — один товар. Повторы и ссылки на другой сайт скрипт пропустит и покажет в фильтре «Пропущено».']]);
+    info['!cols']=[{wch:14},{wch:95},{wch:34}];
+    XLSX.utils.book_append_sheet(wb,info,'Инструкция');
+    XLSX.writeFile(wb,'steam-site-editor-template.xlsx');
+  }
+
+  // === Отдельная вкладка ===
+  function standaloneElsewhere(){
+    const v=GM_getValue(STANDALONE_KEY,null);
+    return v&&v.until>Date.now()&&v.tab!==tabId?v:null;
+  }
+  let lastBeat=0;
+  function standaloneBeat(force=false){
+    if(!IS_STANDALONE||(!force&&Date.now()-lastBeat<1000))return;
+    lastBeat=Date.now();
+    GM_setValue(STANDALONE_KEY,{tab:tabId,until:Date.now()+9000,progress:progressLine(),running:!!state.running});
+  }
+  function openStandalone(){
+    if(IS_STANDALONE)return;
+    if(standaloneElsewhere())return toast('Отдельная вкладка уже открыта — найдите вкладку «'+APP+' · '+DOMAIN+'».');
+    const url=LIST+'&sse=tab';
+    let opened=null;
+    try{opened=window.open(url,'_blank');}catch{opened=null;}
+    if(!opened){try{GM_openInTab(url,{active:true,setParent:true});opened=true;}catch{opened=null;}}
+    if(!opened)return toast('Браузер заблокировал новую вкладку. Разрешите всплывающие окна для '+DOMAIN+'.');
+    // Collapse here at once; the new tab's heartbeat keeps this page collapsed.
+    GM_setValue(STANDALONE_KEY,{tab:'opening',until:Date.now()+15000,progress:''});
+    updateRemote();
+  }
+  async function closeStandalone(fromOtherTab=false){
+    if(!IS_STANDALONE)return;
+    const working=state.running&&state.owner===tabId;
+    if(!fromOtherTab&&working&&!await ask({title:'Закрыть отдельную вкладку?',ok:'Остановить и закрыть',
+      html:'<p>Сейчас здесь идёт обработка. Она встанет на паузу, результаты сохранятся — продолжить можно из любой вкладки сайта.</p>'}))return;
+    if(state.running&&state.owner===tabId)pause('Отдельная вкладка закрыта: обработка поставлена на паузу.');
+    GM_setValue(STANDALONE_KEY,null);
+    sessionStorage.removeItem(STANDALONE_FLAG);
+    IS_STANDALONE=false;
+    try{window.close();}catch{/* the browser may refuse */}
+    setTimeout(()=>{
+      applyLayout();showPanel(false);
+      toast('Браузер не дал закрыть вкладку автоматически — закройте её вручную. Здесь панель вернулась в обычный режим.');
+    },400);
+  }
+  function updateRemote(){
+    if(!root)return;
+    if(IS_STANDALONE){remote=null;return;}
+    const info=standaloneElsewhere(),was=!!remote;
+    remote=info;
+    if(info&&!was){peek=false;hidePanel(false);}
+    else if(!info&&was){peek=false;$('#remoteBox').classList.add('hidden');if(ui().open)showPanel(false);}
+    renderPill();
+  }
+  function applyLayout(){
+    panel.classList.toggle('standalone',IS_STANDALONE);
+    $('#tabBtn').classList.toggle('hidden',IS_STANDALONE);
+    $('#full').classList.toggle('hidden',IS_STANDALONE);
+    $('#min').classList.toggle('hidden',IS_STANDALONE);
+    $('#closeTab').classList.toggle('hidden',!IS_STANDALONE);
+    document.documentElement.style.overflow=IS_STANDALONE?'hidden':'';
+  }
+  function showPanel(remember){
+    panel.classList.remove('hidden');$('#pill').classList.add('hidden');$('#remoteBox').classList.add('hidden');
+    if(remember)setUI({open:true});
+    render();
+  }
+  function hidePanel(remember){
+    if(IS_STANDALONE)return;
+    panel.classList.add('hidden');$('#pill').classList.remove('hidden');
+    if(remember)setUI({open:false});
+    renderPill();
+  }
+  function showWelcome(){showPanel(false);$('#welcome').classList.remove('hidden');}
+  function closeWelcome(){$('#welcome').classList.add('hidden');setUI({welcomed:true,open:true});}
+
   function mount() {
     const host=document.createElement('div');
     host.id='sb-product-trash-app';
@@ -1410,47 +1785,60 @@
     document.documentElement.append(host);
     root=host.attachShadow({mode:'open'});
     root.innerHTML='<style>'+CSS+'</style>'+
-      '<button class="pill hidden" id="pill">Product Manager · открыть</button>'+
-      '<section class="panel" id="panel"><header class="head" id="drag">'+
-      '<div class="logo">P</div><div><b>Product Manager</b><small>'+esc(DOMAIN)+' · Trash / Private / Price · v'+VERSION+'</small></div>'+
-      '<span class="spacer"></span><button class="icon" id="full" title="На весь экран">⛶</button>'+
-      '<button class="icon" id="min" title="Свернуть">—</button></header>'+
+      '<button class="pill hidden" id="pill">'+APP+'</button>'+
+      '<div class="popover hidden" id="remoteBox"><p id="remoteText"></p><div class="row">'+
+      '<button class="primary" id="remoteShow">Показать панель здесь</button>'+
+      '<button id="remoteClose">Закрыть отдельную вкладку</button></div></div>'+
+      '<section class="panel hidden" id="panel"><header class="head" id="drag">'+
+      '<div class="logo">S</div><div><b>'+APP+'</b><small>'+esc(DOMAIN)+' · v'+VERSION+'</small></div>'+
+      '<span class="spacer"></span>'+
+      '<button class="icon" id="tabBtn" title="Открыть панель в отдельной вкладке браузера">⧉ Отдельная вкладка</button>'+
+      '<button class="icon" id="helpBtn" title="Инструкция">?</button>'+
+      '<button class="icon" id="full" title="На весь экран">⛶</button>'+
+      '<button class="icon" id="min" title="Свернуть">—</button>'+
+      '<button class="icon hidden" id="closeTab" title="Закрыть отдельную вкладку">✕ Закрыть вкладку</button></header>'+
       '<div class="body"><div class="stats">'+
       '<div class="card"><b id="total">0</b><span>Товаров в файле</span></div>'+
       '<div class="card done"><b id="done">0</b><span id="doneLabel">Выполнено</span></div>'+
-      
-      
-      '<div class="card"><b id="issues">0</b><span>Требуют внимания</span></div></div>'+
+      '<div class="card"><b id="left">0</b><span>Осталось</span></div>'+
+      '<div class="card bad"><b id="issues">0</b><span>Требуют внимания</span></div></div>'+
       '<div class="progress"><i id="bar"></i></div>'+
-      '<div class="current"><i class="dot" id="dot"></i><span id="current">Загрузите Excel с товарами</span></div>'+
-      '<div class="operation"><label for="operation">Действие с товарами</label>'+
-      '<select id="operation"><option value="">Выберите действие...</option>'+
-      '<option value="trash">Удалить товар (Move to Trash)</option>'+
-      '<option value="private">Сделать товар приватным (Private + Update)</option>'+ 
-      '<option value="price">Редактировать цену (Regular price + Update)</option></select>'+
-      '<small>Сначала выберите действие, затем нажмите «Тест: 1 товар» или «Начать». После запуска действие нельзя изменить без новой загрузки очереди.</small></div>'+
+      '<div class="current"><i class="dot" id="dot"></i><span id="current"></span></div>'+
+      '<ol class="steps" id="steps"></ol>'+
+      '<div class="nexthint hidden" id="hint"><span id="hintText"></span><button class="primary" id="hintBtn"></button></div>'+
       '<div class="actions"><button class="primary" id="start">▶ Начать</button><button id="one">Тест: 1 товар</button>'+
-      '<button id="pause">Ⅱ Пауза</button><button class="danger" id="stop">■ Стоп</button>'+
+      '<button class="danger" id="stop">■ Стоп</button><button id="check">🔍 Проверить на сайте</button>'+
+      '<button class="hidden" id="retry">↻ Повторить ошибки</button>'+
       '<button id="report">↓ Отчёт Excel</button></div>'+
       '<nav class="tabs">'+
-      '<button data-tab="queue" class="on">Очередь</button>'+
-      
-      
-      
-      '<button data-tab="log">Журнал</button>'+
-      '<button data-tab="import">Импорт</button>'+ 
-      
-      '<button data-tab="help">Как работать</button></nav>'+
-      '<div class="view" id="queue"><div class="tools">'+
-      '<input type="search" id="search" placeholder="Фильтр очереди: ссылка, ID, название…">'+
-      '<select id="filter"><option value="all">Все статусы</option><option value="pending">Ожидают</option>'+
-      '<option value="done">Выполнены</option><option value="unchanged">Цена без изменений</option>'+
-      '<option value="not_found">Не найдены</option><option value="failed">Ошибки обработки</option>'+
+      '<button data-tab="import">Импорт</button><button data-tab="queue">Очередь</button>'+
+      '<button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button>'+
+      '<button data-tab="sites">Сайты</button><button data-tab="help">Справка</button></nav>'+
+      '<div class="view hidden" id="import">'+
+      '<h4 class="step">Шаг 1. Что сделать с товарами</h4><div class="choices">'+
+      '<label class="choice" data-choice="trash"><input type="radio" name="act" value="trash"><b>В корзину</b><small>Move to Trash. Товар можно восстановить из корзины WordPress.</small></label>'+
+      '<label class="choice" data-choice="private"><input type="radio" name="act" value="private"><b>Сделать приватным</b><small>Visibility: Private. Пропадёт с витрины, останется в админке.</small></label>'+
+      '<label class="choice" data-choice="price"><input type="radio" name="act" value="price"><b>Изменить цену</b><small>Regular price из колонки цены в Excel.</small></label></div>'+
+      '<label class="check hidden" id="saleWrap"><input type="checkbox" id="clearSale"> <b>Очищать Sale price</b> (цену со скидкой)'+
+      '<small>С галочкой у товара убирается скидка и действует только новая цена. Без галочки Sale price не меняется.</small></label>'+
+      '<h4 class="step">Шаг 2. Файл Excel</h4>'+
+      '<div class="tools"><button id="template">↓ Скачать шаблон Excel</button></div>'+
+      '<div class="drop" id="drop"><label for="file">Выбрать Excel / CSV</label><input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>'+
+      '<small>или перетащите файл сюда · колонки: product_link (или ID) и price — для цены</small><small id="filename">Файл не выбран</small></div>'+
+      '<div class="hidden" id="mapping"><div class="mapping"><label for="sheet">Лист Excel</label><select id="sheet"></select>'+
+      '<label>Товары</label><strong id="linkColumn">—</strong>'+
+      '<label id="priceColumnWrap" class="hidden" for="priceColumn">Колонка цены</label>'+
+      '<select class="hidden" id="priceColumn"></select></div>'+
+      '<div class="previewbox" id="preview"></div>'+
+      '<button class="primary" id="load">Загрузить в очередь</button></div>'+
+      '<p class="hint">Дальше: шаг 3 — «🔍 Проверить на сайте» (только чтение), шаг 4 — «Тест: 1 товар», шаг 5 — «▶ Начать».</p></div>'+
+      '<div class="view hidden" id="queue"><div class="summary hidden" id="checkSummary"></div><div class="tools">'+
+      '<input type="search" id="search" placeholder="Поиск: ссылка, ID, название…">'+
+      '<select id="filter"><option value="all">Все</option><option value="pending">Ожидают</option>'+
+      '<option value="done">Выполнены</option><option value="unchanged">Без изменений</option>'+
+      '<option value="not_found">Не найдены</option><option value="failed">Ошибки</option>'+
       '<option value="unconfirmed">Не подтверждено</option><option value="skipped">Пропущено</option>'+
       '</select></div><div id="rows"></div></div>'+
-      
-      
-      
       '<div class="view hidden" id="log"><div class="tools logfilters">'+
       '<input id="logSearch" type="search" placeholder="Поиск: ID, товар или текст ошибки">'+
       '<select id="logLevel"><option value="all">Все события</option>'+
@@ -1461,44 +1849,34 @@
       '</div><div class="tools logsummary"><span id="logFound">Журнал пуст</span>'+
       '<button id="downloadLog">↓ Скачать весь журнал TXT</button></div>'+
       '<div id="logs" class="loglist"></div></div>'+
-      '<div class="view hidden" id="import"><div class="tools">'+
-      '<button class="danger" id="reset">Сбросить очередь и журнал</button>'+
-      '<button class="hidden" id="legacyPrices">Восстановить очередь цен из v2.4</button></div>'+
-      '<div class="drop" id="drop"><label for="file">Выбрать Excel / CSV</label><input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>'+
-      '<small>Или перетащите файл сюда</small><small id="filename">Файл не выбран</small></div>'+
-      '<div class="hidden" id="mapping"><div class="mapping"><label for="sheet">Лист Excel</label><select id="sheet"></select>'+ 
-      '<label>Столбец URL</label><strong id="linkColumn">—</strong>'+
-      '<label id="priceColumnWrap" class="hidden" for="priceColumn">Столбец цены</label>'+
-      '<select class="hidden" id="priceColumn"><option value="">Выберите столбец цены...</option></select></div>'+
-      '<p class="hint">Excel: product_link обязателен для всех действий. Для изменения цены дополнительно нужен столбец price, regular_price или «цена». Пример: €18,60 → 18,60. Столбец можно выбрать вручную.</p>'+
-      '<pre id="preview" style="white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fc;padding:10px;border-radius:9px"></pre>'+
-      '<button class="primary" id="load">Загрузить в очередь</button></div>'+
-      '<p class="hint">Сначала выберите действие над товарами в верхней панели. При ошибке отдельного товара скрипт фиксирует причину в журнале и продолжает работу. Очереди сайтов независимы.</p>'+
-      '<div class="setting"><div>Режим обработки<small>Быстрый режим получает HTML без отображения карточек и изображений. Сначала протестируйте 1 товар.</small></div>'+
-      '<select id="processingMode"><option value="compatible">Совместимый — открывать карточки</option>'+
-      '<option value="fast">Быстрый — параллельные запросы</option></select></div>'+
-      '<div class="setting" id="fastWorkersWrap"><div>Параллельные запросы<small>1–10, рекомендуем тест с 1, затем 3–5</small></div>'+
+      '<div class="view hidden" id="settings">'+
+      '<div class="setting"><div><b>Режим обработки</b><small>Совместимый открывает каждую карточку, как человек. Быстрый отправляет 1–10 запросов одновременно, без картинок. Меняется до запуска очереди.</small></div>'+
+      '<select id="processingMode"><option value="compatible">Совместимый</option>'+
+      '<option value="fast">Быстрый</option></select></div>'+
+      '<div class="setting" id="fastWorkersWrap"><div><b>Параллельные запросы</b><small>1–10. Начните с теста на 1 товаре, затем 3–5.</small></div>'+
       '<input id="fastWorkers" type="number" min="1" max="10" step="1" value="5"></div>'+
-      '<div class="hint" id="fastHint">Быстрый режим не загружает изображения редактора; операции выполняются без перезагрузки вкладки. WPML и WooCommerce требуют теста перед массовым запуском.</div>'+
-      '<div class="setting"><div>Пауза между товарами<small>Только совместимый режим; секунды, 0.5–30</small></div>'+
+      '<div class="setting" id="delayWrap"><div><b>Пауза между товарами</b><small>Совместимый режим, секунды: 0.5–30.</small></div>'+
       '<input id="delay" type="number" min="0.5" max="30" step="0.5" value="1"></div>'+
-      '<p class="hint">Отсутствующая ссылка или ошибка сохранения не останавливают очередь. Если сессия WordPress истекла, скрипт ставится на паузу до повторного входа.</p></div>'+
-      '<div class="view help hidden" id="help">'+
-      '<h3>Выбор действия и импорт</h3><ol>'+
-      '<li>Подготовьте Excel со столбцом product_link. Для изменения цены добавьте price либо «цена».</li>'+
-      '<li>В списке «Действие с товарами» выберите Trash, Private либо «Редактировать цену». Затем импортируйте Excel.</li>'+
-      '<li>Нажмите «Тест: 1 товар» для пробного применения выбранного действия к одному товару.</li>'+
-      '<li>После теста нажмите «Начать» для обработки остальных ссылок.</li>'+
-      '</ol><h3>Режим: Удалить товар</h3><p>Открывается product_link → Move to Trash → перенаправление WordPress → запись результата → следующая ссылка. Без дополнительных запросов к карточке и страницам корзины.</p>'+
-      '<h3>Режим: Сделать приватным</h3><p>Открывается product_link → Edit visibility → Private → OK → Update → проверка выбранного Visibility на заново загруженной странице. Обычно без дополнительных запросов. Если обновления страницы не было — одна проверка через сервер. Повторно Update не нажимается.</p>'+
-      '<h3>Редактирование цены</h3><p>Открывается product_link → проверяется ID → Regular price из Excel, Sale price очищается → Update → проверяются оба сохранённых поля. Даже если Regular price уже совпадает, непустая Sale price будет очищена через Update. Если обе цены соответствуют заданию, Update пропускается. Повторный Update автоматически не выполняется.</p>'+
-      '<h3>Быстрый режим 1–10 запросов</h3><p>В «Импорте» выберите быстрый режим и количество параллельных запросов. Товары запрашиваются как HTML, изображения удаляются до разбора, интерфейс WordPress не загружается. Update/Trash выполняются один раз с проверкой ID и nonce; при отсутствии подтверждения — «Не подтверждено», автоматических повторов нет. В быстром режиме кнопка «Пауза» прекращает выдачу новых товаров, уже отправленные запросы завершаются.</p>'+
-      '<h3>Очередь и журнал</h3><p>Все результаты, включая «Не найдены», «Ошибки обработки» и «Не подтверждено», выбираются выпадающим фильтром во вкладке «Очередь». Во вкладке «Журнал» можно искать по ID и фильтровать сообщения по типу. Весь журнал доступен в TXT, результаты — в Excel.</p>'+
-      '<p>При истечении авторизации скрипт останавливает обработку до входа. Повторный Trash/Update после перезагрузки не выполняется.</p>'+
-      '<p>Выбранное действие закрепляется за очередью после запуска. Для другого действия создайте новую очередь из Excel.</p></div>'+
-      '<footer class="foot"><span id="footer">Очередь сохраняется локально в Tampermonkey</span>'+
+      '<div class="setting"><div><b>Приветствие и инструкция</b><small>Показать окно первого запуска ещё раз.</small></div><button id="showWelcome">Показать</button></div>'+
+      '<div class="setting"><div><b>Очистить очередь и журнал</b><small>Только для этого сайта. На сайте ничего не меняется.</small></div><button class="danger" id="reset">Очистить</button></div>'+
+      '<p class="hint">Ошибка у отдельного товара не останавливает очередь. Если сессия WordPress закончилась, обработка встаёт на паузу до повторного входа.</p></div>'+
+      '<div class="view hidden" id="sites"><div id="sitesView"></div></div>'+
+      '<div class="view hidden" id="help">'+HELP_HTML+'</div>'+
+      '<footer class="foot"><span id="footer">Очередь сохраняется в Tampermonkey</span>'+
       '<button id="prev" title="Предыдущая страница">←</button><span id="pages">1 / 1</span>'+
-      '<button id="next" title="Следующая страница">→</button></footer></div></section>';
+      '<button id="next" title="Следующая страница">→</button></footer></div>'+
+      '<div class="overlay hidden" id="modal"><div class="dialog" id="dialog"></div></div>'+
+      '<div class="overlay hidden" id="welcome"><div class="dialog">'+
+      '<h2>'+APP+' — как пользоваться</h2>'+
+      '<p>Скрипт делает одно действие сразу со многими товарами WooCommerce по списку из Excel: <b>удаляет в корзину</b>, <b>делает приватными</b> или <b>меняет цену</b>.</p>'+
+      '<ol><li><b>Выберите действие и скачайте шаблон Excel.</b> Вставьте ссылки на товары (или их ID), а для цены — новую цену.</li>'+
+      '<li><b>Загрузите файл и нажмите «🔍 Проверить на сайте».</b> Скрипт покажет, что изменится, ничего не сохраняя.</li>'+
+      '<li><b>Нажмите «Тест: 1 товар»</b>, проверьте товар на сайте, затем — <b>«▶ Начать»</b>.</li></ol>'+
+      '<p class="warn">Совет: кнопка <b>«⧉ Отдельная вкладка»</b> открывает панель в своей вкладке. Обработка идёт там, а на остальных страницах панель свёрнута и не мешает.</p>'+
+      '<div class="row"><button id="welcomeTemplate">↓ Шаблон Excel</button><button id="welcomeHelp">Подробная справка</button><span class="space"></span>'+
+      '<button class="primary" id="welcomeOk">Понятно, начать</button></div>'+
+      '<p class="hint">Свернуть панель — кнопка «—», открыть снова — кнопка внизу справа или меню Tampermonkey. Скрипт включён на сайте <b>'+esc(SITE)+'</b>; список сайтов — вкладка «Сайты».</p>'+
+      '</div></div></section>';
     panel=$('#panel');
     const layout=GM_getValue(LAYOUT,null);
     if (layout && typeof layout==='object') {
@@ -1508,23 +1886,25 @@
       if (Number.isFinite(layout.left)) panel.style.right='auto';
       if (Number.isFinite(layout.top)) panel.style.bottom='auto';
     }
-    $('#min').onclick=()=>{
-      panel.classList.add('hidden');$('#pill').classList.remove('hidden');
-      GM_setValue(PREFIX+':minimized',true);
+    $('#min').onclick=()=>{peek=false;hidePanel(!remote);};
+    $('#pill').onclick=()=>{
+      if(remote&&!peek)return $('#remoteBox').classList.toggle('hidden');
+      showPanel(!remote);
     };
-    const show=()=>{
-      panel.classList.remove('hidden');$('#pill').classList.add('hidden');
-      GM_setValue(PREFIX+':minimized',false);
-      render();
+    $('#remoteShow').onclick=()=>{peek=true;showPanel(false);};
+    $('#remoteClose').onclick=()=>{
+      GM_setValue(STANDALONE_CMD,{cmd:'close',from:tabId,at:Date.now()});
+      $('#remoteText').textContent='Команда отправлена. Если вкладка не закроется сама, закройте её вручную.';
     };
-    $('#pill').onclick=show;
-    if (typeof GM_registerMenuCommand==='function')GM_registerMenuCommand('Открыть Product Trash Manager',show);
+    $('#tabBtn').onclick=openStandalone;
+    $('#closeTab').onclick=()=>closeStandalone(false);
+    $('#helpBtn').onclick=()=>setTab('help');
     $('#full').onclick=()=>{
       expanded=!expanded;panel.classList.toggle('full',expanded);
       if (!expanded) {panel.style.left='';panel.style.top='';panel.style.right='22px';panel.style.bottom='20px';}
     };
     $('#drag').addEventListener('pointerdown',e=>{
-      if (e.target.closest('button')||expanded||e.button!==0)return;
+      if (e.target.closest('button')||expanded||IS_STANDALONE||e.button!==0)return;
       const r=panel.getBoundingClientRect();
       dragging={dx:e.clientX-r.left,dy:e.clientY-r.top};
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1538,7 +1918,7 @@
     $('#drag').addEventListener('pointerup',()=>dragging=null);
     $('#drag').addEventListener('pointercancel',()=>dragging=null);
     const layoutSave=()=>{
-      if(expanded||panel.classList.contains('hidden'))return;
+      if(expanded||IS_STANDALONE||panel.classList.contains('hidden'))return;
       const r=panel.getBoundingClientRect();
       GM_setValue(LAYOUT,{left:r.left,top:r.top,width:r.width,height:r.height});
     };
@@ -1548,26 +1928,25 @@
       new ResizeObserver(()=>{clearTimeout(timeout);timeout=setTimeout(layoutSave,600);}).observe(panel);
     }
     $$('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
-    $('#operation').value=state.action||'';
-    $('#operation').onchange=e=>{
-      if(state.running||busy||state.started){
-        e.target.value=state.action||'';
-        toast('Для смены действия создайте новую очередь. Во время выполнения менять действие запрещено.');
-        return;
-      }
-      if(!['','trash','private','price'].includes(e.target.value))return;
-      state.action=e.target.value;
-      log('info','Оператор выбрал действие: '+actionName(state.action)+'.');
-      fillMapping();
-    };
+    $$('input[name="act"]').forEach(r=>r.onchange=()=>{
+      draftAction=r.value;sessionStorage.setItem(PREFIX+':ui:action',draftAction);
+      fillMapping();render();
+    });
+    $('#clearSale').onchange=e=>{draftClearSale=e.target.checked;sessionStorage.setItem(PREFIX+':ui:clearSale',draftClearSale?'1':'0');};
     $('#start').onclick=()=>start(false);
     $('#one').onclick=()=>start(true);
-    $('#pause').onclick=()=>pause();
     $('#stop').onclick=stop;
+    $('#check').onclick=preflight;
+    $('#retry').onclick=retryProblems;
     $('#report').onclick=report;
+    $('#template').onclick=downloadTemplate;
     $('#downloadLog').onclick=downloadLog;
     $('#reset').onclick=reset;
-    $('#legacyPrices').onclick=migrateLegacyPrices;
+    $('#showWelcome').onclick=showWelcome;
+    $('#welcomeOk').onclick=()=>{closeWelcome();setTab(state.rows.length?'queue':'import');};
+    $('#welcomeHelp').onclick=()=>{closeWelcome();setTab('help');};
+    $('#welcomeTemplate').onclick=downloadTemplate;
+    $('#hintBtn').onclick=()=>hintAction?.();
     $('#prev').onclick=()=>{page=Math.max(0,page-1);renderRows();};
     $('#next').onclick=()=>{page++;renderRows();};
     $('#search').oninput=e=>{search=e.target.value;page=0;renderRows();};
@@ -1581,12 +1960,12 @@
     $('#logSearch').oninput=e=>{logSearch=e.target.value;sessionStorage.setItem(PREFIX+':ui:logSearch',logSearch);renderLogs();};
     $('#logLevel').onchange=e=>{logLevel=e.target.value;sessionStorage.setItem(PREFIX+':ui:logLevel',logLevel);renderLogs();};
     $('#logLimit').onchange=e=>{logLimit=Number(e.target.value)||100;sessionStorage.setItem(PREFIX+':ui:logLimit',String(logLimit));renderLogs();};
-    
     $('#load').onclick=importQueue;
     const drop=$('#drop');
     drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});
     drop.addEventListener('dragleave',()=>drop.classList.remove('over'));
     drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');readExcel(e.dataTransfer.files[0]);});
+    root.addEventListener('keydown',e=>{if(e.key==='Escape'&&askResolve)askResolve(false);});
     $('#filter').value=filter;
     $('#logSearch').value=logSearch;
     $('#logLevel').value=logLevel;
@@ -1595,10 +1974,9 @@
     $('#fastWorkers').value=state.settings.workers;
     $('#processingMode').onchange=e=>{
       if(!canEdit()){e.target.value=state.settings.mode;return;}
-      if(state.started){e.target.value=state.settings.mode;return toast('Для смены режима после старта загрузите новую очередь.');}
+      if(state.started&&state.rows.some(r=>r.status==='pending')){e.target.value=state.settings.mode;return toast('Режим меняется до запуска очереди. Загрузите файл заново или дождитесь окончания.');}
       state.settings.mode=e.target.value==='fast'?'fast':'compatible';
       log('info','Режим обработки: '+(state.settings.mode==='fast'?'быстрый параллельный':'совместимый')+'.');
-      render();
     };
     $('#fastWorkers').onchange=e=>{
       if(!canEdit()){e.target.value=state.settings.workers;return;}
@@ -1612,17 +1990,20 @@
       state.settings.delay=Math.round(Math.min(30,Math.max(0.5,Number(e.target.value)||1))*2)/2;
       e.target.value=state.settings.delay;persist();
     };
-    if (GM_getValue(PREFIX+':minimized',false)) {
-      panel.classList.add('hidden');$('#pill').classList.remove('hidden');
+    if (typeof GM_registerMenuCommand==='function'){
+      GM_registerMenuCommand('Открыть '+APP,()=>{if(remote)peek=true;showPanel(!remote);});
+      GM_registerMenuCommand('Открыть '+APP+' в отдельной вкладке',openStandalone);
+      GM_registerMenuCommand('Показать приветствие и инструкцию',showWelcome);
     }
-    if(!state.rows.length)setTab('import');
-    else setTab(activeTab);
+    applyLayout();
+    setTab(TABS.includes(savedTab)?activeTab:(state.rows.length?'queue':'import'));
   }
   function setTab(tab) {
     activeTab=tab;sessionStorage.setItem(PREFIX+':ui:tab',tab);page=0;
-    for(const name of ['queue','log','import','help'])
+    for(const name of TABS)
       $('#'+name).classList.toggle('hidden',name!==tab);
     $$('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+    if(tab==='sites')renderSites();
     render();
   }
   function subset() {
@@ -1643,21 +2024,22 @@
     $('#prev').disabled=page===0;$('#next').disabled=page>=pages-1;
     const target=$('#rows');
     if(!rows.length){
-      target.innerHTML='<div class="empty"><b>Список пуст</b>'+
-        'Импортируйте Excel или измените фильтр.</div>';
+      target.innerHTML='<div class="empty"><b>'+(state.rows.length?'Нет товаров с таким фильтром':'Очередь пуста')+'</b>'+
+        (state.rows.length?'Измените фильтр или поиск.':'Загрузите Excel во вкладке «Импорт».')+'</div>';
       return;
     }
-    target.innerHTML='<table><thead><tr><th style="width:50px">Строка</th><th>Игра / ID</th>'+
-      '<th style="width:112px">Статус</th></tr></thead><tbody>'+
+    target.innerHTML='<table><thead><tr><th style="width:50px">Строка</th><th>Товар</th>'+
+      '<th style="width:118px">Статус</th></tr></thead><tbody>'+
       rows.slice(page*PAGESIZE,page*PAGESIZE+PAGESIZE).map(r=>
         '<tr class="'+(current()===r?'currentrow':'')+'"><td>'+r.excelRow+'</td>'+
         '<td><span class="title" title="'+esc(r.foundName||r.productLink||'—')+'">'+esc(r.foundName||('Товар ID '+(r.id||'—')))+
         '</span><small>'+esc(r.productLink||'')+'</small>'+
-        (r.action==='price'?'<small>Цена: '+esc(r.price||r.rawPrice||'—')+
-          ' · До: '+esc(r.before||'—')+' · После: '+esc(r.after||'—')+
-          '</small><small>Sale price: '+esc(r.saleBefore||'пусто')+
-          ' → '+esc(r.saleAfter??'—')+'</small>':'')+
-        '<small>'+esc(r.message||'')+'</small></td>'+
+        (r.status==='pending'?checkText(r):'')+
+        (r.action==='price'&&r.status!=='pending'&&(r.before||r.after)?'<small>Цена: '+esc(r.price||r.rawPrice||'—')+
+          ' · было: '+esc(r.before||'—')+' · стало: '+esc(r.after||'—')+
+          (r.clearSale!==false?' · Sale price: '+esc(r.saleBefore||'пусто')+' → '+esc(r.saleAfter??'—'):'')+'</small>':
+          (r.action==='price'&&!r.check&&!(r.before||r.after)&&!['skipped','not_found'].includes(r.status)?'<small>Новая цена: '+esc(r.price||r.rawPrice||'—')+'</small>':''))+
+        (r.message?'<small>'+esc(r.message)+'</small>':'')+'</td>'+
         '<td><span class="badge '+(statuses[r.status]||'neutral')+'">'+esc(rowLabel(r))+
         '</span></td></tr>'
       ).join('')+'</tbody></table>';
@@ -1677,6 +2059,91 @@
       '</span><span>'+esc(x.message)+'</span></div>'
     ).join('')||'<div class="empty">Нет сообщений по выбранному фильтру.</div>';
   }
+  function renderSites(){
+    const box=$('#sitesView');if(!box)return;
+    const extra=extraSites();
+    const stats=h=>{
+      const d=GM_getValue('sb-product-trash-v3:'+h+':state',null)||GM_getValue('sb-product-trash-v3:www.'+h+':state',null);
+      const rows=Array.isArray(d?.rows)?d.rows:[];
+      if(!rows.length)return '<small>очереди нет</small>';
+      const c=list=>rows.filter(r=>list.includes(r.status)).length;
+      const bad=c(['failed','not_found','unconfirmed']);
+      return c(['done','unchanged'])+'/'+rows.length+' готово'+(bad?' · <span class="bad">'+bad+' с ошибками</span>':'');
+    };
+    box.innerHTML='<h3>Сайты, где работает скрипт</h3>'+
+      '<table><thead><tr><th>Сайт</th><th style="width:38%">Очередь</th><th style="width:100px"></th></tr></thead><tbody>'+
+      allSites().map(h=>'<tr'+(h===SITE?' class="here"':'')+'><td><a href="https://'+esc(h)+'/wp-admin/" target="_blank" rel="noopener">'+esc(h)+'</a>'+
+        (h===SITE?' <small>· этот сайт</small>':'')+'</td><td>'+stats(h)+'</td><td>'+
+        (extra.includes(h)?'<button data-remove-site="'+esc(h)+'">Отключить</button>':'<small>встроен</small>')+'</td></tr>').join('')+
+      '</tbody></table><h3>Добавить сайт</h3>'+
+      '<div class="tools"><input id="siteNew" placeholder="example.com" style="flex:1"><button class="primary" id="siteAdd">Добавить</button></div>'+
+      '<p class="hint" id="siteMsg">Сайт должен быть на WordPress + WooCommerce. После добавления откройте его wp-admin — кнопка '+APP+' появится внизу справа. Другой способ: на странице wp-admin нужного сайта откройте меню Tampermonkey → «Включить '+APP+' на …».</p>';
+    box.querySelector('#siteAdd').onclick=()=>{
+      let text;
+      try{const h=addSite(box.querySelector('#siteNew').value);text='Сайт '+h+' включён. Откройте https://'+h+'/wp-admin/, чтобы начать работу.';}
+      catch(ex){text=ex.message;}
+      renderSites();box.querySelector('#siteMsg').textContent=text;
+    };
+    box.querySelectorAll('[data-remove-site]').forEach(b=>b.onclick=async()=>{
+      const h=b.dataset.removeSite;
+      if(!await ask({title:'Отключить '+h+'?',ok:'Отключить',html:'<p>Панель перестанет появляться на этом сайте. Сохранённая очередь не удаляется — сайт можно включить снова.</p>'}))return;
+      removeSite(h);renderSites();
+    });
+  }
+  function stepList(){
+    const has=state.rows.length>0,pending=state.rows.some(r=>r.status==='pending');
+    return [
+      {t:'Действие',d:has||ACTIONS.includes(draftAction),tab:'import',sub:has?actionName(state.action).replace(/ \(.+\)$/,''):(ACTIONS.includes(draftAction)?actionName(draftAction).replace(/ \(.+\)$/,''):'не выбрано')},
+      {t:'Файл Excel',d:has,tab:'import',sub:has?state.rows.length+' строк':'не загружен'},
+      {t:'Проверка',d:!!state.checked||(has&&!pending),tab:'queue',sub:state.checked?'готово':'на сайте'},
+      {t:'Тест 1 товара',d:!!state.tested||(has&&!pending),tab:'queue',sub:state.tested?'готово':'рекомендуем'},
+      {t:'Запуск',d:has&&!pending&&!state.running,tab:'queue',sub:state.running?'идёт':has&&!pending?'готово':'▶ Начать'}
+    ];
+  }
+  let hintAction=null;
+  function renderHint(){
+    const box=$('#hint'),has=state.rows.length>0,pending=state.rows.some(r=>r.status==='pending');
+    let text='',label='',fn=null;
+    if(checkJob){text='Проверка на сайте: '+checkJob.done+' из '+checkJob.total+'… Ничего не сохраняется.';label='Остановить';fn=preflight;}
+    else if(state.running){text='';}
+    else if(!has&&!ACTIONS.includes(draftAction)){text='Шаг 1: выберите, что сделать с товарами.';label='Выбрать';fn=()=>setTab('import');}
+    else if(!has){text='Шаг 2: скачайте шаблон Excel, заполните и загрузите файл во вкладке «Импорт».';label='↓ Шаблон Excel';fn=downloadTemplate;}
+    else if(pending&&!state.checked){text='Шаг 3: проверьте файл на сайте — скрипт только прочитает карточки и покажет «сейчас → станет».';label='🔍 Проверить на сайте';fn=preflight;}
+    else if(pending&&!state.tested){text='Шаг 4: запустите тест на одном товаре, затем откройте этот товар на сайте и проверьте результат.';label='Тест: 1 товар';fn=()=>start(true);}
+    else if(pending){text='Шаг 5: всё готово к запуску.'+(IS_STANDALONE?'':' Совет: «⧉ Отдельная вкладка» — обработка пойдёт там, а здесь можно работать дальше.');label=state.paused?'▶ Продолжить':'▶ Начать';fn=()=>start(false);}
+    else if(has){
+      const bad=state.rows.filter(r=>r.status==='failed'||r.status==='not_found').length;
+      text='Готово. Скачайте отчёт Excel.'+(bad?' '+bad+' товаров с ошибками можно вернуть в очередь кнопкой «↻ Повторить ошибки».':'');
+      label='↓ Отчёт Excel';fn=report;
+    }
+    hintAction=fn;
+    box.classList.toggle('hidden',!text);
+    $('#hintText').textContent=text;
+    $('#hintBtn').textContent=label;
+    $('#hintBtn').classList.toggle('hidden',!fn);
+  }
+  function renderPill(){
+    if(!root)return;
+    const pill=$('#pill');
+    if(remote&&!IS_STANDALONE){
+      pill.classList.add('remote');
+      pill.textContent='⧉ '+APP+' открыт в отдельной вкладке'+(remote.progress?' · '+remote.progress:'');
+      $('#remoteText').textContent='Панель открыта в отдельной вкладке браузера'+(remote.progress?' (прогресс '+remote.progress+')':'')+
+        '. Переключитесь на вкладку с заголовком «'+APP+' · '+DOMAIN+'». Закрытие отдельной вкладки ставит обработку на паузу, результаты сохраняются.';
+      return;
+    }
+    pill.classList.remove('remote');
+    const issues=state.rows.filter(r=>['failed','not_found','unconfirmed'].includes(r.status)).length;
+    pill.textContent=state.running?'▶ '+APP+' · '+progressLine():
+      APP+(state.rows.length?' · '+progressLine():'')+(issues?' · ⚠ '+issues:'')+' · открыть';
+  }
+  let baseTitle=null;
+  function renderTitle(activeHere){
+    if(baseTitle===null)baseTitle=document.title;
+    const prefix=state.running&&(activeHere||IS_STANDALONE)?'['+processedCount()+'/'+state.rows.length+'] ':'';
+    const title=IS_STANDALONE?prefix+APP+' · '+DOMAIN:prefix+baseTitle;
+    if(document.title!==title)document.title=title;
+  }
   function render() {
     if(!root)return;
     const counts=Object.create(null);
@@ -1686,64 +2153,86 @@
     const pending=count('pending')+count('opening')+count('deleting')+count('saving')+count('verifying');
     $('#total').textContent=state.rows.length;
     $('#done').textContent=done;
-    $('#doneLabel').textContent=state.action==='private'?'Приватных':state.action==='price'?'Цены обработаны':'Выполнено';
+    $('#left').textContent=pending;
+    $('#doneLabel').textContent=state.action==='private'?'Приватных':state.action==='price'?'Цены готовы':state.action==='trash'?'В корзине':'Выполнено';
     $('#issues').textContent=missing+error+unconfirmed;
-    $('#bar').style.width=(state.rows.length?
-      Math.round(100*(done+missing+error+unconfirmed+count('skipped'))/state.rows.length):0)+'%';
+    $('#bar').style.width=(state.rows.length?Math.round(100*processedCount()/state.rows.length):0)+'%';
     const row=current();
-    $('#current').textContent=state.running&&state.settings.mode==='fast'?
-      'Быстрый режим · активные запросы '+fastActive.size+'/'+
-      (state.mode==='one'?1:fastLimit)+' · выполнено '+done+' из '+state.rows.length:
+    const eta=etaText();
+    $('#current').textContent=checkJob?'Проверка на сайте: '+checkJob.done+' из '+checkJob.total+'…':
+      state.running&&state.settings.mode==='fast'?
+      'Быстрый режим · '+actionName(state.action)+' · активных запросов '+fastActive.size+'/'+
+      (state.mode==='one'?1:fastLimit)+(eta?' · осталось '+eta:''):
       state.running?
-      'Обработка ссылки ID '+(row?.id||'—')+' · '+(labels[row?.status]||'Открытие'):
-      state.paused?'Пауза · нажмите «Начать» для продолжения':
-      state.rows.length?(state.filename+' · ожидают: '+pending):
-      'Загрузите Excel с product_link';
-    $('#dot').classList.toggle('run',state.running);
+      actionName(row?.action||state.action)+' · товар ID '+(row?.id||'—')+' · '+(labels[row?.status]||'открытие')+(eta?' · осталось '+eta:''):
+      state.rows.length?(state.paused&&pending?'Пауза · ':'')+(state.filename||'Очередь')+' · '+actionName(state.action)+
+        (state.action==='price'?' · Sale price '+(state.clearSale?'очищается':'не меняется'):'')+' · ожидают: '+pending:
+      'Очередь пуста — начните с вкладки «Импорт»';
+    $('#dot').classList.toggle('run',!!state.running||!!checkJob);
     const hasPending=nextPending()>=0||!!(row&&!TERMINAL.has(row.status))||fastActive.size>0;
     const lease=GM_getValue(LEASE,null);
     const lockedElsewhere=!!(lease && lease.until>Date.now() && lease.id!==tabId);
     const activeHere=state.running && state.owner===tabId;
     const recoverable=state.running && state.owner!==tabId && !lockedElsewhere;
-    $('#start').textContent=recoverable?'▶ Возобновить':state.paused?'▶ Продолжить':'▶ Начать';
-    $('#start').disabled=activeHere||lockedElsewhere||busy||fastActive.size>0||!hasPending;
-    $('#one').disabled=activeHere||lockedElsewhere||busy||fastActive.size>0||!hasPending;
-    $('#operation').value=state.action||'';
-    $('#operation').disabled=activeHere||lockedElsewhere||busy||fastActive.size>0||!!state.started;
-    if(!['trash','private','price'].includes(state.action)){
-      $('#start').disabled=true;$('#one').disabled=true;
-    }
-    $('#pause').disabled=!activeHere;
+    const blocked=activeHere||lockedElsewhere||busy||fastActive.size>0||!!checkJob;
+    $('#start').textContent=recoverable?'▶ Возобновить':state.paused&&hasPending?'▶ Продолжить':'▶ Начать';
+    $('#start').disabled=blocked||!hasPending||!ACTIONS.includes(state.action);
+    $('#one').disabled=blocked||!hasPending||!ACTIONS.includes(state.action);
     $('#stop').disabled=!activeHere;
+    $('#check').textContent=checkJob?'■ Остановить проверку':'🔍 Проверить на сайте';
+    $('#check').disabled=!checkJob&&(blocked||!state.rows.some(r=>r.status==='pending'));
+    $('#retry').classList.toggle('hidden',!(error+missing));
+    $('#retry').disabled=blocked;
     $('#report').disabled=!state.rows.length;
-    $('#load').disabled=state.running||busy||fastActive.size>0||!book||excelColumn<0||(state.action==='price'&&priceColumn<0);
-    $('#reset').disabled=state.running||busy||fastActive.size>0;
-    $('#legacyPrices').disabled=state.running||busy||fastActive.size>0;
-    const oldPrice=GM_getValue(PRICE_KEY,null);
-    $('#legacyPrices').classList.toggle('hidden',
-      !oldPrice||!Array.isArray(oldPrice.rows)||!oldPrice.rows.length);
+    $('#tabBtn').disabled=!!standaloneElsewhere();
+    // Import step
+    $$('.choice').forEach(c=>c.classList.toggle('on',c.dataset.choice===draftAction));
+    $$('input[name="act"]').forEach(r=>{r.checked=r.value===draftAction;});
+    $('#saleWrap').classList.toggle('hidden',draftAction!=='price');
+    $('#clearSale').checked=draftClearSale;
+    $('#load').disabled=state.running||busy||fastActive.size>0||!!checkJob||!book||excelColumn<0||!ACTIONS.includes(draftAction)||(draftAction==='price'&&priceColumn<0);
+    $('#load').textContent=!ACTIONS.includes(draftAction)?'Сначала выберите действие (шаг 1)':
+      state.rows.length?'Загрузить в очередь (заменит текущую)':'Загрузить в очередь';
+    $('#reset').disabled=state.running||busy||fastActive.size>0||!!checkJob;
     $('#priceColumn').disabled=state.running||busy||fastActive.size>0||!book;
-    $('#processingMode').disabled=state.running||busy||fastActive.size>0||!!state.started;
+    $('#processingMode').disabled=state.running||busy||fastActive.size>0;
+    $('#processingMode').value=state.settings.mode;
     $('#fastWorkers').disabled=state.running||busy||fastActive.size>0;
     $('#fastWorkersWrap').classList.toggle('hidden',state.settings.mode!=='fast');
-    $('#delay').disabled=state.settings.mode==='fast'||state.running||busy;
-    $('#footer').textContent=state.updated?'Сохранено · '+new Date(state.updated).toLocaleTimeString('ru-RU'):
-      'Очередь сохраняется автоматически';
+    $('#delayWrap').classList.toggle('hidden',state.settings.mode==='fast');
+    $('#delay').disabled=state.running||busy;
+    $('#footer').textContent=(state.updated?'Сохранено · '+new Date(state.updated).toLocaleTimeString('ru-RU'):
+      'Очередь сохраняется автоматически')+' · режим: '+(state.settings.mode==='fast'?'быстрый':'совместимый');
     const labelsForFilter={
-      all:'Все статусы ('+state.rows.length+')',
+      all:'Все ('+state.rows.length+')',
       pending:'Ожидают ('+pending+')',done:'Выполнены ('+count('done')+')',
-      unchanged:'Цена без изменений ('+count('unchanged')+')',
-      not_found:'Не найдены ('+missing+')',failed:'Ошибки обработки ('+error+')',
+      unchanged:'Без изменений ('+count('unchanged')+')',
+      not_found:'Не найдены ('+missing+')',failed:'Ошибки ('+error+')',
       unconfirmed:'Не подтверждено ('+unconfirmed+')',skipped:'Пропущено ('+count('skipped')+')'
     };
     $$('#filter option').forEach(opt=>{
       if(labelsForFilter[opt.value])opt.textContent=labelsForFilter[opt.value];
     });
+    // Steps, hint, pre-check summary
+    const steps=stepList(),nowIndex=steps.findIndex(s=>!s.d);
+    $('#steps').innerHTML=steps.map((s,i)=>'<li data-step="'+i+'" class="'+(s.d?'done':i===nowIndex?'now':'')+'"><b>'+(s.d?'✓ ':(i+1)+'. ')+esc(s.t)+'</b>'+esc(s.sub)+'</li>').join('');
+    $$('#steps li').forEach(li=>li.onclick=()=>setTab(steps[Number(li.dataset.step)].tab));
+    renderHint();
+    const checked=state.rows.filter(r=>r.check&&!r.check.missing&&!r.check.error);
+    const sum=$('#checkSummary');
+    if(state.checked&&state.rows.length){
+      const same=checked.filter(checkNoop).length;
+      sum.innerHTML='Проверено на сайте в '+esc(new Date(state.checked).toLocaleTimeString('ru-RU'))+': изменится <b>'+(checked.length-same)+
+        '</b> · уже как нужно <b>'+same+'</b> · не найдено <b>'+state.rows.filter(r=>r.check?.missing).length+'</b>'+
+        ' · подробности «сейчас → станет» — под каждым ожидающим товаром.';
+      sum.classList.remove('hidden');
+    }else sum.classList.add('hidden');
+    renderPill();
+    renderTitle(activeHere);
+    standaloneBeat();
     if(activeTab==='queue')renderRows();
     if(activeTab==='log')renderLogs();
-    $('.foot #prev').classList.toggle('hidden',activeTab!=='queue');
-    $('.foot #next').classList.toggle('hidden',activeTab!=='queue');
-    $('.foot #pages').classList.toggle('hidden',activeTab!=='queue');
+    for(const id of ['#prev','#next','#pages'])$('.foot '+id).classList.toggle('hidden',activeTab!=='queue');
   }
   // Do not resume unattended after a WordPress login redirect.
   if(location.pathname.endsWith('/wp-login.php')) {
@@ -1755,6 +2244,30 @@
     return;
   }
   mount();
+  // Initial view: collapsed by default; full screen in the separate tab;
+  // collapsed while a separate tab of this site is open; welcome on first use.
+  updateRemote();
+  if(IS_STANDALONE){showPanel(false);standaloneBeat(true);if(!ui().welcomed)showWelcome();}
+  else if(remote)hidePanel(false);
+  else if(!ui().welcomed)showWelcome();
+  else if(ui().open)showPanel(false);
+  else hidePanel(false);
+  if(typeof GM_addValueChangeListener==='function'){
+    GM_addValueChangeListener(STANDALONE_KEY,(name,before,after,fromOther)=>{if(fromOther)updateRemote();});
+    GM_addValueChangeListener(STANDALONE_CMD,(name,before,after,fromOther)=>{
+      if(fromOther&&IS_STANDALONE&&after?.cmd==='close'&&after.at>Date.now()-15000)closeStandalone(true);
+    });
+    // Keep the collapsed button's progress fresh while another tab works on this queue.
+    GM_addValueChangeListener(KEY,(name,before,after,fromOther)=>{
+      if(!fromOther||state.running&&state.owner===tabId||fastActive.size||busy||checkJob)return;
+      if(after?.v===3&&Array.isArray(after.rows)){state=after;scheduleRender(300);}
+    });
+  }
+  setInterval(()=>{
+    if(IS_STANDALONE)standaloneBeat(true);
+    else updateRemote();
+    if(state.running)renderPill();
+  },3000);
   if(state.settings.mode==='fast')fastRecoverAfterReload();
   if(state.running && state.owner === tabId) {
     if(claim()) {
