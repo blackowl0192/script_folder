@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.4.0
+// @version      1.5.0
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -63,17 +63,22 @@
     :host{all:initial;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182438;color-scheme:light}
     *{box-sizing:border-box}button{font:inherit;cursor:pointer;border:1px solid #d9e1eb;border-radius:9px;padding:7px 10px;background:#fff;color:#26354c;font-weight:600}button:hover{background:#f0f4fa}button:focus-visible{outline:2px solid #4f7df3}
     [hidden]{display:none!important}.window{pointer-events:auto;position:fixed;right:22px;bottom:20px;width:730px;height:720px;min-width:min(320px,100vw - 16px);min-height:220px;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);background:#fff;box-shadow:0 18px 70px #0f233b40;border:1px solid #dae2ee;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;resize:both}
-    .window.full{inset:12px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}.header{background:#14263e;color:white;padding:12px 16px;display:flex;align-items:center;gap:8px;cursor:move;touch-action:none;flex-shrink:0}.header b{font-size:16px;flex:1}.header button{background:#ffffff13;color:white;border-color:#ffffff22;padding:4px 9px}.nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid #dce5f2;flex-shrink:0;flex-wrap:wrap}.nav button{flex:1}.nav button.on{background:#eaf1ff;color:#2458ce;border-color:#3269e8}.status{padding:5px 14px;color:#61728a;font-size:11px;background:#f5f7fb;flex-shrink:0}.content{display:flex;flex:1;min-height:0;overflow:hidden}.slot{display:flex;flex:1;min-width:0;min-height:0}.error{margin:8px 12px;padding:9px;background:#fff0ee;color:#a13e2e;border-radius:8px;flex-shrink:0;max-height:100px;overflow:auto}.pill{pointer-events:auto;position:fixed;right:22px;bottom:20px;background:#14263e;color:#fff;padding:12px 18px;border-color:#14263e;border-radius:14px;box-shadow:0 8px 30px #0f233b55;transition:background .15s,box-shadow .15s,transform .15s}button.pill:hover,button.pill:focus-visible{background:#3468df;border-color:#3468df;color:#fff;box-shadow:0 10px 34px #3468df66;transform:translateY(-1px)}.backups{padding:10px 16px;display:flex;gap:12px;flex-wrap:wrap;color:#61728a}.backups input{max-width:100%}.summary{flex-direction:column;overflow:auto;padding:12px 14px;gap:10px}.summary table{border-collapse:collapse;width:100%;font-size:12px}.summary th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;padding:6px;background:#f7f9fc}.summary td{padding:7px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}.summary .cur{background:#eff5ff}.summary .ok{color:#16835e;font-weight:700}.summary .bad{color:#b04439;font-weight:700}.summary .run{color:#2458ce;font-weight:700}.summary small{color:#7a889a}.summary .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.summary input{border:1px solid #dce3ed;border-radius:8px;padding:7px;font:inherit;flex:1;min-width:160px}.summary h4{margin:6px 0 0;font-size:13px}.summary a{color:#2b63d4}
-  </style><section class="window" id="window"><header class="header" id="drag"><b>Course Manager · ${location.hostname}${VERSION?` <small style="opacity:.6;font-weight:400">v${VERSION}</small>`:''}</b><button id="reset-pos" title="Сбросить положение">⌖</button><button id="full" title="На весь экран">⛶</button><button id="min" title="Свернуть">−</button></header>
+    .window.full{inset:12px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}.header{background:#14263e;color:white;padding:12px 16px;display:flex;align-items:center;gap:8px;cursor:move;touch-action:none;flex-shrink:0}.header b{font-size:16px;flex:1}.header button{background:#ffffff13;color:white;border-color:#ffffff22;padding:4px 9px}.nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid #dce5f2;flex-shrink:0;flex-wrap:wrap}.nav button{flex:1}.nav button.on{background:#eaf1ff;color:#2458ce;border-color:#3269e8}.status{padding:5px 14px;color:#61728a;font-size:11px;background:#f5f7fb;flex-shrink:0}.content{display:flex;flex:1;min-height:0;overflow:hidden}.slot{display:flex;flex:1;min-width:0;min-height:0}.error{margin:8px 12px;padding:9px;background:#fff0ee;color:#a13e2e;border-radius:8px;flex-shrink:0;max-height:100px;overflow:auto}.window.standalone{inset:0!important;width:auto!important;height:auto!important;max-width:none;max-height:none;border-radius:0;border:0;resize:none;box-shadow:none}.window.standalone .header{cursor:default}.header .tabbtn{font-size:12px}.pill.remote{background:#1f6f4f;border-color:#1f6f4f}.pill{pointer-events:auto;position:fixed;right:22px;bottom:20px;background:#14263e;color:#fff;padding:12px 18px;border-color:#14263e;border-radius:14px;box-shadow:0 8px 30px #0f233b55;transition:background .15s,box-shadow .15s,transform .15s}button.pill:hover,button.pill:focus-visible{background:#3468df;border-color:#3468df;color:#fff;box-shadow:0 10px 34px #3468df66;transform:translateY(-1px)}.backups{padding:10px 16px;display:flex;gap:12px;flex-wrap:wrap;color:#61728a}.backups input{max-width:100%}.summary{flex-direction:column;overflow:auto;padding:12px 14px;gap:10px}.summary table{border-collapse:collapse;width:100%;font-size:12px}.summary th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;padding:6px;background:#f7f9fc}.summary td{padding:7px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}.summary .cur{background:#eff5ff}.summary .ok{color:#16835e;font-weight:700}.summary .bad{color:#b04439;font-weight:700}.summary .run{color:#2458ce;font-weight:700}.summary small{color:#7a889a}.summary .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.summary input{border:1px solid #dce3ed;border-radius:8px;padding:7px;font:inherit;flex:1;min-width:160px}.summary h4{margin:6px 0 0;font-size:13px}.summary a{color:#2b63d4}
+  </style><section class="window" id="window"><header class="header" id="drag"><b>Course Manager · ${location.hostname}${VERSION?` <small style="opacity:.6;font-weight:400">v${VERSION}</small>`:''}</b><button id="tab-open" class="tabbtn" title="Открыть панель в отдельной вкладке браузера">⧉ Отдельная вкладка</button><button id="tab-close" class="tabbtn" hidden title="Закрыть отдельную вкладку и вернуть панель на страницы">✕ Закрыть вкладку</button><button id="reset-pos" title="Сбросить положение">⌖</button><button id="full" title="На весь экран">⛶</button><button id="min" title="Свернуть">−</button></header>
   <nav class="nav"><button data-section="courses">Управление курсами</button><button data-section="enrollments">Управление Enrollments</button><button data-section="summary">Сводка по сайтам</button></nav>
   <div class="status" id="status"></div><div class="error" id="error" hidden></div>
   <div class="content"><div class="slot" id="courses"></div><div class="slot" id="enrollments" hidden></div><div class="slot summary" id="summary" hidden></div></div></section><button class="pill" id="pill" hidden>Course Manager · открыть панель</button>`;
   const get=id=>root.getElementById(id),panel=get('window');
   let saved={};try{saved=JSON.parse(localStorage.getItem(KEY)||'{}');}catch{}
+  // === Отдельная вкладка: панель на весь экран в своей вкладке, на остальных страницах она свёрнута. ===
+  const STANDALONE_KEY='yc.unified.standalone.'+location.hostname,STANDALONE_FLAG='yc.unified.standalone';
+  {const u=new URL(location.href);if(u.searchParams.get('yc')==='tab'){sessionStorage.setItem(STANDALONE_FLAG,'1');u.searchParams.delete('yc');history.replaceState(null,'',u.pathname+u.search+u.hash);}}
+  let IS_STANDALONE=sessionStorage.getItem(STANDALONE_FLAG)==='1',remote=null,peek=false;
   let selected=['enrollments','summary'].includes(saved.section)?saved.section:'courses';
   const enrollAvailable=location.pathname==='/wp-admin/admin.php'&&new URL(location.href).searchParams.get('page')==='enrollments';
   const error=message=>{get('error').textContent=message;get('error').hidden=false;};
   function persistUI(){
+    if(IS_STANDALONE){Object.assign(saved,{section:selected});localStorage.setItem(KEY,JSON.stringify({...JSON.parse(localStorage.getItem(KEY)||'{}'),section:selected}));return;}
     const box=panel.getBoundingClientRect();
     if(!panel.hidden&&!panel.classList.contains('full'))Object.assign(saved,{x:box.left,y:box.top,width:box.width,height:box.height});
     Object.assign(saved,{section:selected,collapsed:panel.hidden});
@@ -201,18 +206,67 @@
     tryClaimEnrollment(){try{claim('enrollments');return true;}catch(e){error('Enrollments: '+e.message);return false;}}
   };
   root.querySelectorAll('[data-section]').forEach(b=>b.addEventListener('click',()=>select(b.dataset.section)));
-  get('min').onclick=()=>{persistUI();panel.hidden=true;get('pill').hidden=false;persistUI();};get('pill').onclick=show;
+  get('min').onclick=()=>{persistUI();panel.hidden=true;get('pill').hidden=false;peek=false;persistUI();};get('pill').onclick=()=>{if(remote)peek=true;show();};
   get('full').onclick=()=>{panel.classList.toggle('full');if(!panel.classList.contains('full')&&Number.isFinite(saved.x))place(saved.x,saved.y);};
   get('reset-pos').onclick=()=>{panel.classList.remove('full');panel.style.cssText='';saved={section:selected};persistUI();};
+  function standaloneElsewhere(){const v=GM_getValue(STANDALONE_KEY,null);return v&&v.until>Date.now()&&v.tab!==tab?v:null;}
+  function progressLine(){
+    const es=enrollments?.getState?.();
+    if(es&&es.titles?.length&&(selected==='enrollments'||['running','manual_course','manual_students'].includes(es.status)))return `${es.index}/${es.titles.length}`;
+    const q=queueStats(GM_getValue('yc.course.manager.v1'+siteSuffix(location.hostname),null));
+    return q.total?`${q.done}/${q.total}`:'';
+  }
+  const baseTitle=document.title;
+  function standaloneBeat(){
+    if(!IS_STANDALONE)return;
+    const progress=progressLine();
+    GM_setValue(STANDALONE_KEY,{tab,until:Date.now()+9000,progress});
+    document.title=(progress?`[${progress}] `:'')+'Course Manager · '+location.hostname;
+  }
+  function applyLayout(){
+    panel.classList.toggle('standalone',IS_STANDALONE);
+    if(IS_STANDALONE){panel.classList.remove('full');panel.style.cssText='';}
+    for(const id of ['tab-open','full','min','reset-pos'])get(id).hidden=IS_STANDALONE;
+    get('tab-close').hidden=!IS_STANDALONE;
+  }
+  function updateRemote(){
+    if(IS_STANDALONE){remote=null;return;}
+    const info=standaloneElsewhere(),was=!!remote;remote=info;
+    get('tab-open').disabled=!!info;
+    if(info&&!was&&!peek){panel.hidden=true;get('pill').hidden=false;}
+    if(!info&&was){peek=false;if(!saved.collapsed){panel.hidden=false;get('pill').hidden=true;}}
+    const pill=get('pill');pill.classList.toggle('remote',!!info);
+    pill.textContent=info?`Course Manager открыт в отдельной вкладке${info.progress?' · '+info.progress:''} · показать здесь`:'Course Manager · открыть панель';
+  }
+  get('tab-open').onclick=()=>{
+    if(standaloneElsewhere()){error('Отдельная вкладка уже открыта: найдите вкладку «Course Manager · '+location.hostname+'».');return;}
+    const u=new URL(selected==='enrollments'?location.origin+'/wp-admin/admin.php?page=enrollments&action=add_new':location.href);
+    u.searchParams.set('yc','tab');
+    let w=null;try{w=window.open(u.href,'_blank');}catch{}
+    if(!w){error('Браузер заблокировал новую вкладку. Разрешите всплывающие окна для '+location.hostname+'.');return;}
+    GM_setValue(STANDALONE_KEY,{tab:'opening',until:Date.now()+15000,progress:''});
+    peek=false;updateRemote();
+  };
+  get('tab-close').onclick=()=>{
+    const es=enrollments?.getState?.();
+    if((courses?.isBusy()||['running','manual_course','manual_students'].includes(es?.status))&&!confirm('В этой вкладке идёт обработка. Закрыть вкладку? Работа прервётся на текущем шаге, продолжить можно из любой вкладки сайта.'))return;
+    GM_setValue(STANDALONE_KEY,null);sessionStorage.removeItem(STANDALONE_FLAG);IS_STANDALONE=false;document.title=baseTitle;
+    try{window.close();}catch{}
+    setTimeout(()=>{applyLayout();show();error('Браузер не дал закрыть вкладку автоматически, закройте её вручную. Здесь панель вернулась в обычный режим.');},400);
+  };
   let drag=null;
-  get('drag').addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('button')||panel.classList.contains('full'))return;const b=panel.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX-b.left,y:e.clientY-b.top};e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();});
+  get('drag').addEventListener('pointerdown',e=>{if(e.button!==0||e.target.closest('button')||panel.classList.contains('full')||IS_STANDALONE)return;const b=panel.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX-b.left,y:e.clientY-b.top};e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();});
   get('drag').addEventListener('pointermove',e=>{if(drag?.id===e.pointerId)place(e.clientX-drag.x,e.clientY-drag.y);});
   for(const event of ['pointerup','pointercancel'])get('drag').addEventListener(event,e=>{if(drag?.id!==e.pointerId)return;drag=null;persistUI();});
   window.addEventListener('resize',()=>{if(!panel.classList.contains('full')){const b=panel.getBoundingClientRect();place(b.left,b.top);persistUI();}});
   if(Number.isFinite(saved.width))panel.style.width=Math.max(300,Math.min(innerWidth-16,saved.width))+'px';
   if(Number.isFinite(saved.height))panel.style.height=Math.max(220,Math.min(innerHeight-24,saved.height))+'px';
   if(Number.isFinite(saved.x)&&Number.isFinite(saved.y))place(saved.x,saved.y);
-  if(saved.collapsed){panel.hidden=true;get('pill').hidden=false;}
+  if(saved.collapsed&&!IS_STANDALONE){panel.hidden=true;get('pill').hidden=false;}
+  applyLayout();
+  if(IS_STANDALONE){panel.hidden=false;get('pill').hidden=true;standaloneBeat();}
+  updateRemote();
+  setInterval(()=>{if(IS_STANDALONE)standaloneBeat();else updateRemote();},3000);
   select(selected);
   if(typeof ResizeObserver==='function')new ResizeObserver(()=>{if(!drag&&!panel.hidden&&!panel.classList.contains('full'))persistUI();}).observe(panel);
   // Startup failures are isolated; operation errors still use each module's journal.
@@ -2805,6 +2859,7 @@
         <p>Заголовок в первой строке необязателен. Если названия лежат в другом столбце или ниже, укажите столбец и строку на вкладке «Импорт Excel». Готовый пример: кнопка «↓ Шаблон Excel».</p>
         <h3>Порядок работы</h3><ol><li>Откройте <a href="${escHTML(page)}">Tutor LMS → Enrollments</a> на <b>${escHTML(location.hostname)}</b>.</li><li>Загрузите файл, проверьте лист и столбец, нажмите «Прочитать столбец». Список появится на вкладке «Список курсов».</li><li>Нажмите «🧪 Тест (1 курс)»: скрипт выберет курс и студентов и нажмёт Add, но <b>не нажмёт Enroll Now</b>. Проверьте форму глазами.</li><li>Если всё верно, нажмите «▶ Старт». Не переключайте вкладку на другие страницы во время работы.</li></ol>
         <h3>Ошибки без остановки</h3><p>При включённой галочке «Не останавливаться на ошибках» курс с проблемой записывается во вкладку «Ошибки», и скрипт переходит к следующему. Список можно скачать в Excel или вернуть в работу кнопкой «Вернуть ошибки в список». Тест всегда останавливается на ошибке.</p>
+        <h3>Отдельная вкладка</h3><p>Кнопка «⧉ Отдельная вкладка» в шапке открывает панель в своей вкладке на весь экран, в заголовке вкладки виден прогресс, например «[12/40]». Пока она открыта, на остальных страницах wp-admin панель свёрнута в зелёную кнопку и не мешает работать. Закройте вкладку кнопкой «✕ Закрыть вкладку» или просто закройте её: через несколько секунд всё вернётся как было.</p>
         <h3>Несколько окон</h3><p>Выберите 2–4 окна в «Режим работы» и нажмите «▶ Старт»: список делится между окнами, это окно сразу начинает свою часть, остальные открываются кнопками на вкладке «Потоки». Окна не сворачивайте: в свёрнутом окне браузер почти останавливает скрипт.</p>
         <h3>Если что-то пошло не так</h3><ul><li>Найдено несколько курсов или ни одного: выбирается первый результат; если результатов нет, скрипт ждёт, пока вы нажмёте Select вручную.</li><li>Не нашлась стрелка следующей страницы студентов: перейдите вручную и нажмите «Продолжить».</li><li>После Enroll Now нет понятного ответа сайта: курс попадает в «Ошибки» с типом «Проверить» (или, если галочка выключена, скрипт останавливается), чтобы не создать дубль. Проверьте курс и нажмите «✓ Проверил, зачислено → далее» или «Пропустить курс».</li><li>Список и прогресс хранятся только в этой вкладке браузера. Закрыли вкладку — загрузите файл заново.</li></ul></div>
     </div>`;
