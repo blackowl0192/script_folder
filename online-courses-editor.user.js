@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.1.0
+// @version      1.2.0
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -63,7 +63,7 @@
     :host{all:initial;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182438;color-scheme:light}
     *{box-sizing:border-box}button{font:inherit;cursor:pointer;border:1px solid #d9e1eb;border-radius:9px;padding:7px 10px;background:#fff;color:#26354c;font-weight:600}button:hover{background:#f0f4fa}button:focus-visible{outline:2px solid #4f7df3}
     [hidden]{display:none!important}.window{pointer-events:auto;position:fixed;right:22px;bottom:20px;width:730px;height:720px;min-width:min(320px,100vw - 16px);min-height:220px;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);background:#fff;box-shadow:0 18px 70px #0f233b40;border:1px solid #dae2ee;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;resize:both}
-    .window.full{inset:12px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}.header{background:#14263e;color:white;padding:12px 16px;display:flex;align-items:center;gap:8px;cursor:move;touch-action:none;flex-shrink:0}.header b{font-size:16px;flex:1}.header button{background:#ffffff13;color:white;border-color:#ffffff22;padding:4px 9px}.nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid #dce5f2;flex-shrink:0;flex-wrap:wrap}.nav button{flex:1}.nav button.on{background:#eaf1ff;color:#2458ce;border-color:#3269e8}.status{padding:5px 14px;color:#61728a;font-size:11px;background:#f5f7fb;flex-shrink:0}.content{display:flex;flex:1;min-height:0;overflow:hidden}.slot{display:flex;flex:1;min-width:0;min-height:0}.error{margin:8px 12px;padding:9px;background:#fff0ee;color:#a13e2e;border-radius:8px;flex-shrink:0;max-height:100px;overflow:auto}.pill{pointer-events:auto;position:fixed;right:22px;bottom:20px;background:#14263e;color:#fff;padding:12px 18px}.backups{padding:10px 16px;display:flex;gap:12px;flex-wrap:wrap;color:#61728a}.backups input{max-width:100%}.summary{flex-direction:column;overflow:auto;padding:12px 14px;gap:10px}.summary table{border-collapse:collapse;width:100%;font-size:12px}.summary th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;padding:6px;background:#f7f9fc}.summary td{padding:7px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}.summary .cur{background:#eff5ff}.summary .ok{color:#16835e;font-weight:700}.summary .bad{color:#b04439;font-weight:700}.summary .run{color:#2458ce;font-weight:700}.summary small{color:#7a889a}.summary .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.summary input{border:1px solid #dce3ed;border-radius:8px;padding:7px;font:inherit;flex:1;min-width:160px}.summary h4{margin:6px 0 0;font-size:13px}.summary a{color:#2b63d4}
+    .window.full{inset:12px!important;width:auto!important;height:auto!important;max-width:none;max-height:none;resize:none}.header{background:#14263e;color:white;padding:12px 16px;display:flex;align-items:center;gap:8px;cursor:move;touch-action:none;flex-shrink:0}.header b{font-size:16px;flex:1}.header button{background:#ffffff13;color:white;border-color:#ffffff22;padding:4px 9px}.nav{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid #dce5f2;flex-shrink:0;flex-wrap:wrap}.nav button{flex:1}.nav button.on{background:#eaf1ff;color:#2458ce;border-color:#3269e8}.status{padding:5px 14px;color:#61728a;font-size:11px;background:#f5f7fb;flex-shrink:0}.content{display:flex;flex:1;min-height:0;overflow:hidden}.slot{display:flex;flex:1;min-width:0;min-height:0}.error{margin:8px 12px;padding:9px;background:#fff0ee;color:#a13e2e;border-radius:8px;flex-shrink:0;max-height:100px;overflow:auto}.pill{pointer-events:auto;position:fixed;right:22px;bottom:20px;background:#14263e;color:#fff;padding:12px 18px;border-color:#14263e;border-radius:14px;box-shadow:0 8px 30px #0f233b55;transition:background .15s,box-shadow .15s,transform .15s}button.pill:hover,button.pill:focus-visible{background:#3468df;border-color:#3468df;color:#fff;box-shadow:0 10px 34px #3468df66;transform:translateY(-1px)}.backups{padding:10px 16px;display:flex;gap:12px;flex-wrap:wrap;color:#61728a}.backups input{max-width:100%}.summary{flex-direction:column;overflow:auto;padding:12px 14px;gap:10px}.summary table{border-collapse:collapse;width:100%;font-size:12px}.summary th{text-align:left;color:#7c899b;font-size:10px;text-transform:uppercase;padding:6px;background:#f7f9fc}.summary td{padding:7px 6px;border-bottom:1px solid #edf1f6;vertical-align:top}.summary .cur{background:#eff5ff}.summary .ok{color:#16835e;font-weight:700}.summary .bad{color:#b04439;font-weight:700}.summary .run{color:#2458ce;font-weight:700}.summary small{color:#7a889a}.summary .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.summary input{border:1px solid #dce3ed;border-radius:8px;padding:7px;font:inherit;flex:1;min-width:160px}.summary h4{margin:6px 0 0;font-size:13px}.summary a{color:#2b63d4}
   </style><section class="window" id="window"><header class="header" id="drag"><b>Course Manager · ${location.hostname}${VERSION?` <small style="opacity:.6;font-weight:400">v${VERSION}</small>`:''}</b><button id="reset-pos" title="Сбросить положение">⌖</button><button id="full" title="На весь экран">⛶</button><button id="min" title="Свернуть">−</button></header>
   <nav class="nav"><button data-section="courses">Управление курсами</button><button data-section="enrollments">Управление Enrollments</button><button data-section="summary">Сводка по сайтам</button></nav>
   <div class="status" id="status"></div><div class="error" id="error" hidden></div>
@@ -90,7 +90,7 @@
     get('courses').hidden=section!=='courses';get('enrollments').hidden=section!=='enrollments';get('summary').hidden=section!=='summary';
     if(section==='summary')renderSummary();
     root.querySelectorAll('[data-section]').forEach(b=>{b.classList.toggle('on',b.dataset.section===section);b.setAttribute('aria-pressed',String(b.dataset.section===section));});
-    get('status').textContent=section==='courses'?location.hostname+' · Курсы и преподаватели · переходы очереди доступны':section==='summary'?'Очереди курсов и преподавателей на всех включённых сайтах':enrollAvailable?location.hostname+' · Tutor LMS Enrollments':'Enrollments: откройте '+location.hostname+'/wp-admin/admin.php?page=enrollments (нужен раздел Enrollments в Tutor LMS)';
+    get('status').textContent=section==='courses'?location.hostname+' · Курсы и преподаватели · переходы очереди доступны':section==='summary'?'Очереди курсов и преподавателей на всех включённых сайтах':enrollAvailable?location.hostname+' · Tutor LMS Enrollments':location.hostname+' · Enrollments: запуск доступен на странице Tutor LMS → Enrollments';
     persistUI();
   }
   // === Сводка по всем сайтам: читает общие очереди Tampermonkey, ничего не меняет. ===
@@ -663,6 +663,7 @@
     @media(max-width:550px){.panel{right:8px;bottom:8px;max-width:calc(100vw - 16px)}.actions button{font-size:11px;padding:7px}.stats{gap:4px}.card{padding:7px}.tabs{gap:12px}}
   `;
 
+  Unified.css=css;
   async function restoreBackup(file, tutors=false){
     if(!file || !(tutors?tEditable():editable()) || Unified.occupiedByOther('courses'))return;
     try{
@@ -914,7 +915,8 @@
   const TEMPLATES={
     course:{name:'courses-template.xlsx',rows:[['Title','Course URL','Description','Regular Price','img'],['Пример курса по маркетингу',`${ORIGIN}/wp-admin/admin.php?page=create-course&course_id=123`,'<p>HTML-описание курса.</p><ul><li>Пункт 1</li></ul>','19.99','46020317267655'],['Можно указать просто ID','124','','24,50 €',''],['Или slug курса','primer-kursa','','','']]},
     tutor:{name:'tutors-template.xlsx',rows:[['url_edit','login','name','bio','img'],[`${ORIGIN}/wp-admin/user-edit.php?user_id=45`,'ivan_petrov','Иван Петров','<p>Краткая биография преподавателя.</p>','46020317267655']]},
-    enroll:{name:'enrollments-template.xlsx',rows:[['Course Title'],['Название курса 1'],['Название курса 2']]}
+    enroll:{name:'enrollments-template.xlsx',rows:[['Course Title'],['Digital Marketing Basics'],['Photoshop for Beginners'],['Excel: from Zero to Pro']],
+      help:[['Как заполнить шаблон Enrollments'],['1. На первом листе в столбце A — точные названия курсов, как на сайте, по одному в строке.'],['2. Заголовок Course Title в первой строке можно оставить: он пропускается.'],['3. Студентов указывать не нужно: скрипт сам выберет случайно 20–60 студентов из списка сайта.'],['4. Одинаковые названия по умолчанию пропускаются.'],['5. Этот лист скрипт не читает, его можно удалить.']]}
   };
   function downloadTemplate(kind){
     try{
@@ -924,9 +926,10 @@
       for(const addr of Object.keys(ws))if(addr[0]!=='!'){ws[addr].t='s';ws[addr].v=String(ws[addr].v);ws[addr].z='@';}
       ws['!cols']=t.rows[0].map((_,i)=>({wch:i===2&&kind==='course'?50:28}));
       const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Лист1');
+      if(t.help){const h=XLSX.utils.aoa_to_sheet(t.help);h['!cols']=[{wch:100}];XLSX.utils.book_append_sheet(wb,h,'Инструкция');}
       const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});
       const url=URL.createObjectURL(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})),a=document.createElement('a');a.href=url;a.download=EXPORT_PREFIX+t.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
-    }catch(e){(kind==='tutor'?tMessage:message)(e.message||String(e));}
+    }catch(e){(kind==='tutor'?tMessage:kind==='enroll'?Unified.error:message)(e.message||String(e));}
   }
   Unified.downloadTemplate=downloadTemplate;
   // === Загрузка картинок в медиатеку WordPress ===
@@ -1706,10 +1709,12 @@
   });
 })();
   }catch(e){error('Запуск управления курсами: '+e.message);}
-  if(enrollAvailable){try{
+  try{
     /*
-  ВАЖНО
-  - Работает только на странице Tutor LMS Enrollments в авторизованной вкладке.
+  Enrollments · Excel → Tutor LMS
+  - Вход: Excel/CSV с одним столбцом точных названий курсов (шаблон: «↓ Шаблон Excel»,
+    пример в репозитории: templates/enrollments-template.xlsx). Студенты в файле не нужны.
+  - Файл можно загрузить на любой странице wp-admin, запуск — только на странице Tutor LMS Enrollments.
   - На каждой странице списка (обычно 10 строк) нажимает «Name»,
     затем стрелку вправо, пока не выбрано 20–60 человек.
     На последней странице снимает лишние галочки при необходимости.
@@ -1719,7 +1724,6 @@
   - Тест: обрабатывает только один курс и НЕ нажимает Enroll Now.
   - Курс: выбирает ПЕРВЫЙ из результатов поиска (даже если их несколько),
     выполняет имитацию наведения на карточку/цену и кликает Select.
-  - Панель можно перетаскивать, менять размер, сворачивать; положение сохраняется.
   - После Enroll Now обрабатывает итоговое окно с кнопкой Okay,
     затем кликает Enroll Students, чтобы открыть следующий курс.
   - При ошибке/непонятном ответе сайта останавливается, не создавая дубль.
@@ -1758,8 +1762,8 @@
   let active = false;
   let courseWasClicked = false;
   let ui = {};
+  // Вне страницы Enrollments доступны только загрузка файла и инструкция; автоматика не запускается.
   const isEnrollPage = Unified.enrollAvailable;
-  if (!isEnrollPage) return;
 
   function save() {
     Unified.enrollmentBusy=active || state.status==='running' || state.status==='manual_course' || state.status==='manual_students';
@@ -2436,7 +2440,8 @@
     if (!confirm('Сбросить список курсов, прогресс и журнал в этой вкладке?')) return;
     jobId++;
     state = initial(); workbook = null; save(); render();
-    ui.file.value = ''; ui.sheets.innerHTML = '<option value="0">Лист 1</option>';
+    ui.file.value = ''; ui.filename.textContent = ''; ui.sheets.innerHTML = '<option value="0">Лист 1</option>';
+    tab('import');
     log('Список и прогресс очищены.');
   }
   async function onFile(file) {
@@ -2453,8 +2458,9 @@
         ui.sheets.append(op);
       });
       state.fileName = file.name;
+      ui.filename.textContent = file.name;
       buildTitles();
-    } catch (e) { log(`Ошибка загрузки: ${e.message}`); alert(e.message); }
+    } catch (e) { log(`Ошибка загрузки: ${e.message}`); Unified.error('Enrollments: ' + e.message); }
   }
   function columnToNumber(col) {
     const raw = String(col || '').trim().toUpperCase();
@@ -2491,106 +2497,126 @@
       state.target = 0; state.selected = 0;
       state.manualReason = '';
       log(`Загружено курсов: ${names.length}${repeated ? ` (пропущено дублей: ${repeated})` : ''}.`);
+      tab('list');
     } catch (e) { log(`Ошибка списка: ${e.message}`); }
+  }
+  const STATUS_LABEL = { idle:'Готов к старту', running:'Выполняется', paused:'Пауза',
+    manual_course:'Нужен выбор курса', manual_students:'Нужна смена страницы',
+    needs_confirmation:'Проверьте зачисление', test_done:'Тест завершён',
+    done:'Все курсы обработаны', stopped:'Остановлено' };
+  const escHTML = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let activeTab = 'import';
+  function tab(name) {
+    activeTab = name;
+    for (const n of ['import','list','log','help']) ui[n].classList.toggle('hidden', n !== name);
+    SA('[data-etab]', ui.root).forEach(b => b.classList.toggle('on', b.dataset.etab === name));
+    render();
+  }
+  function rowStatus(i) {
+    const d = state.done[i];
+    if (d?.skipped) return ['skipped', 'Пропущен'];
+    if (d) return ['done', (d.manual ? 'Подтверждён вручную' : 'Готово') + (d.count ? ` · ${d.count} студ.` : '')];
+    if (i === state.index && !['idle','done'].includes(state.status)) return [state.status === 'running' ? 'filling' : 'review', STATUS_LABEL[state.status] || state.status];
+    return ['', 'В очереди'];
   }
   function render() {
     if (!ui.root) return;
-    ui.state.textContent = ({ idle:'Готов к старту', running:'Выполняется', paused:'Пауза',
-      manual_course:'Нужен выбор курса', manual_students:'Нужна смена страницы',
-      needs_confirmation:'Проверка зачисления', test_done:'Тест завершён',
-      done:'Все курсы обработаны', stopped:'Остановлено' })[state.status] || state.status;
-    ui.progress.textContent = `${state.index} / ${state.titles.length}`;
-    ui.current.textContent = current() || '—';
-    ui.students.textContent = state.target ? `${state.selected} / ${state.target}` : '—';
+    const total = state.titles.length;
+    const done = state.done.filter(d => !d.skipped).length, skipped = state.done.length - done;
+    ui.total.textContent = total; ui.done.textContent = done;
+    ui.left.textContent = Math.max(0, total - state.index); ui.skipped.textContent = skipped;
+    ui.bar.style.width = (total ? 100 * state.index / total : 0) + '%';
+    const running = active || state.status === 'running';
+    ui.dot.classList.toggle('run', running);
+    ui.current.textContent = !total ? 'Загрузите Excel со списком курсов' :
+      `${STATUS_LABEL[state.status] || state.status}${current() ? ' · ' + current() : ''}${state.target ? ` · студентов ${state.selected}/${state.target}` : ''}`;
     ui.reason.textContent = state.manualReason || '';
-    ui.preview.textContent = state.titles.length ?
-      `Файл: ${state.fileName || 'сохранённый список'}\nПервые курсы: ${state.titles.slice(0, 3).join(' | ')}` :
-      'Загрузите файл .xlsx. Названия курсов — по одному в строке.';
-    ui.logs.textContent = state.log.slice(-14).join('\n');
-    ui.logs.scrollTop = ui.logs.scrollHeight;
-    ui.start.disabled = active || !state.titles.length || state.status === 'running' || state.status === 'needs_confirmation';
+    ui.reason.classList.toggle('hidden', !state.manualReason);
+    ui.preview.textContent = total ?
+      `Файл: ${state.fileName || 'сохранённый список'} · курсов: ${total}. Первые: ${state.titles.slice(0, 3).join(' | ')}` :
+      'Названия курсов — по одному в строке, в одном столбце.';
+    const logs = state.log.slice().reverse();
+    ui.logs.innerHTML = logs.length ? logs.map(l => {
+      const m = /^\[([^\]]+)\]\s*(.*)$/s.exec(l) || [, '', l];
+      const cls = /ошибк|остановк|stop|не найден|проверьте/i.test(m[2]) ? 'error' : /готово|успешно|загружено/i.test(m[2]) ? 'ok' : '';
+      return `<div class="logline ${cls}"><time>${escHTML(m[1])}</time><span></span><div>${escHTML(m[2])}</div></div>`;
+    }).join('') : '<div class="empty"><b>Журнал пуст</b>События появятся после загрузки файла и запуска.</div>';
+    ui.rows.innerHTML = total ? `<table><thead><tr><th style="width:44px">#</th><th>Курс</th><th style="width:170px">Статус</th></tr></thead><tbody>${
+      state.titles.map((t, i) => { const [cls, label] = rowStatus(i);
+        return `<tr class="${i === state.index && state.status !== 'done' ? 'currentrow' : ''}"><td>${i + 1}</td><td><span class="title" title="${escHTML(t)}">${escHTML(t)}</span></td><td><span class="badge ${cls}">${escHTML(label)}</span></td></tr>`; }).join('')
+    }</tbody></table>` : '<div class="empty"><b>Список пуст</b>Загрузите Excel на вкладке «Импорт Excel».</div>';
+    SA('[data-etab="list"]', ui.root)[0].textContent = `Список курсов (${total})`;
+    ui.start.textContent = state.index > 0 && state.index < total ? '▶ Продолжить список' : '▶ Старт';
+    ui.start.disabled = !isEnrollPage || active || !total || state.index >= total || state.status === 'running' || state.status === 'needs_confirmation';
     ui.test.disabled = ui.start.disabled;
     ui.pause.textContent = state.status === 'paused' || state.status === 'manual_students' ? '▶ Продолжить' : 'Ⅱ Пауза';
-    ui.pause.disabled = !['running','paused','manual_students'].includes(state.status);
-    ui.confirm.hidden = state.status !== 'needs_confirmation';
-    ui.skip.hidden = !['paused','manual_course','manual_students','stopped'].includes(state.status);
+    ui.pause.disabled = !isEnrollPage || !['running','paused','manual_students'].includes(state.status);
+    ui.stop.disabled = !['running','paused','manual_course','manual_students'].includes(state.status);
+    ui.confirm.classList.toggle('hidden', state.status !== 'needs_confirmation');
+    ui.skip.classList.toggle('hidden', !isEnrollPage || !current() || !['paused','manual_course','manual_students','stopped','test_done'].includes(state.status));
+    ui.read.disabled = running; ui.reset.disabled = running;
   }
   function buildPanel() {
     const style = document.createElement('style');
-    style.textContent = `
-#yc-enroll-panel {position:fixed;right:16px;bottom:16px;z-index:2147483647;width:360px;min-width:290px;max-width:calc(100vw - 12px);max-height:92vh;overflow:auto;resize:both;background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:12px;box-shadow:0 18px 60px #0008;font:13px/1.4 Arial,sans-serif;padding:14px;box-sizing:border-box}
-#yc-enroll-panel * {box-sizing:border-box}
-#yc-enroll-panel .yc-row{display:flex;gap:7px;margin:8px 0;align-items:center;flex-wrap:wrap}
-#yc-enroll-panel label {font-size:12px;display:block;color:#d1d5db}
-#yc-enroll-panel input:not([type=checkbox]),#yc-enroll-panel select{background:#fff;color:#111827;border:1px solid #9ca3af;border-radius:5px;padding:6px;min-width:0}
-#yc-enroll-panel input[type=file]{max-width:100%;font-size:12px}
-#yc-enroll-panel button{background:#2563eb;color:white;border:0;border-radius:6px;padding:8px 10px;cursor:pointer;font:bold 12px Arial}
-#yc-enroll-panel button:disabled{opacity:.4;cursor:not-allowed}
-#yc-enroll-panel button.yc-secondary{background:#4b5563}
-#yc-enroll-panel button.yc-stop{background:#b91c1c}
-#yc-enroll-panel .yc-note{white-space:pre-wrap;font-size:11px;color:#cbd5e1;margin:7px 0;line-height:1.5;overflow-wrap:anywhere}
-#yc-enroll-panel .yc-danger{color:#fbbf24;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-#yc-enroll-panel .yc-stats{display:grid;grid-template-columns:1fr 1fr;gap:5px;background:#1f2937;border-radius:6px;padding:8px;margin:8px 0}
-#yc-enroll-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#030712;padding:8px;max-height:145px;overflow:auto;font-size:11px;border-radius:5px}
-#yc-enroll-panel h3{margin:0;font-size:15px;color:white;line-height:1.3}
-#yc-enroll-panel .yc-header{display:flex;align-items:center;gap:7px;margin:-14px -14px 12px;padding:12px 10px 12px 14px;cursor:grab;background:#1f2937;border-radius:11px 11px 0 0;user-select:none;touch-action:none}
-#yc-enroll-panel .yc-header:active{cursor:grabbing}
-#yc-enroll-panel .yc-header .yc-grip{color:#94a3b8;font-size:17px;letter-spacing:-2px}
-#yc-enroll-panel .yc-header h3{flex:1;min-width:0}
-#yc-enroll-panel .yc-header button{padding:5px 8px;background:#374151;font-size:13px;flex:none;touch-action:auto}
-#yc-enroll-panel.yc-collapsed{height:auto!important;min-height:0;resize:none;overflow:hidden}
-#yc-enroll-panel.yc-collapsed .yc-header{margin-bottom:-14px}
-#yc-enroll-panel.yc-collapsed .yc-panel-body{display:none}
-#yc-enroll-panel .yc-panel-body{min-height:0}
-
-#yc-enroll-panel .yc-small{width:67px}
-`;
+    // Тот же стиль, что у вкладки курсов (Unified.css), плюс встроенный режим без своей шапки.
+    style.textContent = (Unified.css || '') + `
+      .panel{position:relative;inset:auto;width:100%;height:100%;max-width:none;max-height:none;resize:none;border:0;border-radius:0;box-shadow:none;flex:1;min-height:0}
+      :host{display:flex;flex:1;min-height:0}.reason{margin:0 16px 10px;white-space:pre-wrap}.view .notice a,.view a{color:#2b63d4}
+      .mapping input[type=text]{width:90px}.drop .name{display:block;margin-top:5px;color:#31435c;font-weight:600}
+      .logline{grid-template-columns:70px 0 1fr}.help code{background:#f5f7fb;padding:1px 5px;border-radius:5px}
+      .help table{margin:6px 0 10px}.help td,.help th{border:1px solid #e4eaf2;padding:5px 8px}`;
     Unified.enrollRoot.append(style);
     const root = document.createElement('section');
-    root.id = 'yc-enroll-panel';
-    root.innerHTML = `
-<div class="yc-header" id="yc-header" title="Перетащите панель за этот заголовок">
-<span class="yc-grip" aria-hidden="true">⠿</span><h3>📚 Enrollments · Excel</h3>
-<button type="button" id="yc-reset-pos" title="Вернуть панель вниз справа">⌖</button>
-<button type="button" id="yc-collapse" title="Свернуть или развернуть панель">−</button></div>
-<div class="yc-panel-body" id="yc-panel-body">
-<label>Excel-файл (.xlsx / .xls / .csv) <input id="yc-file" type="file" accept=".xlsx,.xls,.csv"></label>
-<div class="yc-row"><label>Лист<br><select id="yc-sheet"><option value="0">Лист 1</option></select></label>
-<label>Столбец<br><input class="yc-small" id="yc-column" value="A" title="A, B, C ..."></label>
-<label>С строки<br><input class="yc-small" id="yc-row" type="number" min="1" value="1"></label></div>
-<label><input id="yc-dedup" type="checkbox" checked> Пропускать одинаковые названия</label>
-<div class="yc-row"><button id="yc-read" class="yc-secondary">↻ Прочитать столбец</button><button id="yc-reset" class="yc-secondary">Сброс</button><button id="yc-template" class="yc-secondary">↓ Шаблон</button></div>
-<div id="yc-preview" class="yc-note"></div>
-<div class="yc-stats"><div>Статус: <b id="yc-status"></b></div><div>Готово: <b id="yc-progress"></b></div>
-<div style="grid-column:span 2">Текущий курс: <b id="yc-current"></b></div>
-<div>Студентов: <b id="yc-students"></b></div></div>
-<div class="yc-row"><button id="yc-start">▶ Старт</button><button id="yc-test" class="yc-secondary">🧪 Тест (1 курс)</button>
-<button id="yc-pause" class="yc-secondary">Ⅱ Пауза</button><button id="yc-stop" class="yc-stop">■ Стоп</button></div>
-<div id="yc-reason" class="yc-danger"></div>
-<div class="yc-row"><button id="yc-confirm" class="yc-secondary" hidden>✓ Проверил успех → далее</button>
-<button id="yc-skip" class="yc-secondary" hidden>Пропустить курс</button></div>
-<label>Журнал</label><pre id="yc-logs"></pre>
-<div class="yc-note">ТЕСТ: выбирает курс и студентов, нажимает Add, но НЕ нажимает Enroll Now. Если курс один — Select автоматически. На каждой странице студентов нажимает Name (обычно 10 человек), затем стрелку вправо. При 20–60 выбранных нажимает Add; после реального Enroll Now — Okay → Enroll Students. Панель перемещается за заголовок и сворачивается кнопкой −.</div></div>`;
+    root.className = 'panel';
+    const page = location.origin + '/wp-admin/admin.php?page=enrollments';
+    root.innerHTML = `<div class="body">
+      ${isEnrollPage ? '' : `<div class="notice" style="margin:12px 16px 0">Запуск работает только на странице Tutor LMS → Enrollments. Файл можно загрузить уже здесь, список сохранится в этой вкладке. <a href="${escHTML(page)}" id="e-open">Открыть страницу Enrollments →</a></div>`}
+      <div class="stats"><div class="card"><b id="e-total">0</b><span>Курсов в списке</span></div><div class="card done"><b id="e-done">0</b><span>Зачислено</span></div><div class="card"><b id="e-left">0</b><span>Осталось</span></div><div class="card bad"><b id="e-skipped">0</b><span>Пропущено</span></div></div>
+      <div class="progress"><i id="e-bar"></i></div><div class="current"><i class="dot" id="e-dot"></i><span id="e-current"></span></div>
+      <div class="notice reason hidden" id="e-reason"></div>
+      <div class="actions"><button class="primary" id="e-start">▶ Старт</button><button id="e-test" title="Один курс без нажатия Enroll Now">🧪 Тест (1 курс)</button><button id="e-pause">Ⅱ Пауза</button><button class="danger" id="e-stop">■ Стоп</button><button class="primary hidden" id="e-confirm">✓ Проверил, зачислено → далее</button><button class="hidden" id="e-skip">Пропустить курс</button></div>
+      <nav class="tabs"><button data-etab="import" class="on">Импорт Excel</button><button data-etab="list">Список курсов</button><button data-etab="log">Журнал</button><button data-etab="help">Как работать</button></nav>
+      <div class="view" id="e-import"><div class="tools"><button id="e-template">↓ Шаблон Excel</button><span style="flex:1"></span><button class="danger" id="e-reset">Очистить список и журнал</button></div>
+        <div class="drop" id="e-drop"><label for="e-file">Выбрать Excel-файл</label><input id="e-file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · .xlsx / .xls / .csv</small><small class="name" id="e-filename"></small></div>
+        <div class="mapping"><label>Лист</label><select id="e-sheet"><option value="0">Лист 1</option></select><label>Столбец</label><input type="text" id="e-column" value="A" title="Буква столбца (A, B, C…) или номер"><label>Начать со строки</label><input type="text" id="e-row" value="1" inputmode="numeric"></div>
+        <label class="hint" style="display:block"><input type="checkbox" id="e-dedup" checked> Пропускать одинаковые названия</label>
+        <div class="tools"><button class="primary" id="e-read">↻ Прочитать столбец</button></div>
+        <p class="hint" id="e-preview"></p>
+        <p class="hint">Нужен только один столбец с <b>точными названиями курсов</b>, как они написаны на сайте. Строка-заголовок «Course Title» / «Название курса» пропускается автоматически. Студентов в файл добавлять не нужно: скрипт сам выбирает случайно 20–60 студентов из списка сайта.</p></div>
+      <div class="view hidden" id="e-list"><div id="e-rows"></div></div>
+      <div class="view hidden" id="e-log"><div id="e-logs"></div></div>
+      <div class="view help hidden" id="e-help"><h3>Что делает скрипт</h3><p>Для каждого курса из Excel открывает форму Tutor LMS «Enroll Students», находит курс по названию, отмечает случайное количество студентов (от 20 до 60) и нажимает Add → Enroll Now. Затем подтверждает окно Okay и переходит к следующему курсу.</p>
+        <h3>Какой файл нужен</h3><p>Excel (.xlsx, .xls) или .csv. Один лист, один столбец, одно название курса в строке:</p>
+        <table><tr><th></th><th>A</th></tr><tr><td>1</td><td>Course Title</td></tr><tr><td>2</td><td>Digital Marketing Basics</td></tr><tr><td>3</td><td>Photoshop for Beginners</td></tr></table>
+        <p>Заголовок в первой строке необязателен. Если названия лежат в другом столбце или ниже, укажите столбец и строку на вкладке «Импорт Excel». Готовый пример: кнопка «↓ Шаблон Excel».</p>
+        <h3>Порядок работы</h3><ol><li>Откройте <a href="${escHTML(page)}">Tutor LMS → Enrollments</a> на <b>${escHTML(location.hostname)}</b>.</li><li>Загрузите файл, проверьте лист и столбец, нажмите «Прочитать столбец». Список появится на вкладке «Список курсов».</li><li>Нажмите «🧪 Тест (1 курс)»: скрипт выберет курс и студентов и нажмёт Add, но <b>не нажмёт Enroll Now</b>. Проверьте форму глазами.</li><li>Если всё верно, нажмите «▶ Старт». Не переключайте вкладку на другие страницы во время работы.</li></ol>
+        <h3>Если что-то пошло не так</h3><ul><li>Найдено несколько курсов или ни одного: выбирается первый результат; если результатов нет, скрипт ждёт, пока вы нажмёте Select вручную.</li><li>Не нашлась стрелка следующей страницы студентов: перейдите вручную и нажмите «Продолжить».</li><li>После Enroll Now нет понятного ответа сайта: скрипт останавливается, чтобы не создать дубль. Проверьте курс и нажмите «✓ Проверил, зачислено → далее» или «Пропустить курс».</li><li>Список и прогресс хранятся только в этой вкладке браузера. Закрыли вкладку — загрузите файл заново.</li></ul></div>
+    </div>`;
     Unified.enrollRoot.append(root);
-    const embedded=document.createElement('style');
-    embedded.textContent='#yc-enroll-panel{position:relative;inset:auto;width:100%;min-width:0;max-width:none;max-height:none;resize:none;overflow:auto;background:white;color:#182438;border:0;border-radius:0;box-shadow:none;height:100%;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}#yc-header{display:none}#yc-enroll-panel label,#yc-enroll-panel .yc-note{color:#61728a}#yc-enroll-panel .yc-stats{background:#f5f7fb;border:1px solid #e4eaf2}#yc-enroll-panel pre{background:#f5f7fb;color:#26354c}#yc-enroll-panel .yc-danger{color:#a13e2e}#yc-enroll-panel button{border-radius:9px}';
-    Unified.enrollRoot.append(embedded);
     const get = id => S('#' + id, root);
-    ui = { root, file:get('yc-file'), sheets:get('yc-sheet'), column:get('yc-column'), firstRow:get('yc-row'),
-      dedup:get('yc-dedup'), preview:get('yc-preview'), state:get('yc-status'), progress:get('yc-progress'),
-      current:get('yc-current'), students:get('yc-students'), reason:get('yc-reason'), logs:get('yc-logs'),
-      start:get('yc-start'), test:get('yc-test'), pause:get('yc-pause'), confirm:get('yc-confirm'), skip:get('yc-skip') };
+    ui = { root, file:get('e-file'), sheets:get('e-sheet'), column:get('e-column'), firstRow:get('e-row'),
+      dedup:get('e-dedup'), preview:get('e-preview'), total:get('e-total'), done:get('e-done'), left:get('e-left'),
+      skipped:get('e-skipped'), bar:get('e-bar'), dot:get('e-dot'), current:get('e-current'), reason:get('e-reason'),
+      logs:get('e-logs'), rows:get('e-rows'), start:get('e-start'), test:get('e-test'), pause:get('e-pause'), stop:get('e-stop'),
+      confirm:get('e-confirm'), skip:get('e-skip'), read:get('e-read'), reset:get('e-reset'), filename:get('e-filename'),
+      import:get('e-import'), list:get('e-list'), log:get('e-log'), help:get('e-help') };
+    SA('[data-etab]', root).forEach(b => b.addEventListener('click', () => tab(b.dataset.etab)));
     ui.file.addEventListener('change', () => onFile(ui.file.files[0]));
-    get('yc-read').addEventListener('click', buildTitles);
-    get('yc-reset').addEventListener('click', reset);
-    get('yc-template').addEventListener('click', () => Unified.downloadTemplate?.('enroll'));
+    const drop = get('e-drop');
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });
+    ui.sheets.addEventListener('change', buildTitles);
+    ui.read.addEventListener('click', buildTitles);
+    ui.reset.addEventListener('click', reset);
+    get('e-template').addEventListener('click', () => Unified.downloadTemplate?.('enroll'));
     ui.start.addEventListener('click', () => start(false));
     ui.test.addEventListener('click', () => start(true));
     ui.pause.addEventListener('click', () => {
       if (state.status === 'running') status('paused', 'Остановлено перед следующим действием.');
       else resume();
     });
-    get('yc-stop').addEventListener('click', stop);
+    ui.stop.addEventListener('click', stop);
     ui.confirm.addEventListener('click', () => {
       if (state.status === 'needs_confirmation' && confirm('Вы проверили, что студенты действительно зачислены в этот курс?')) completeAndNext(true);
     });
@@ -2604,17 +2630,20 @@
       save(); render();
       if (state.status === 'running') location.assign(BASE);
     });
-    // Automatic handoff after the operator clicks the site's Select (not the panel).
-    document.addEventListener('click', event => {
-      if (state.status === 'manual_course' && event.isTrusted &&
-          event.target instanceof Element && event.target.closest('button[data-cy="select-course"]')) {
-        courseWasClicked = true;
-      }
-    }, true);
-    render();
+    if (isEnrollPage) {
+      // Automatic handoff after the operator clicks the site's Select (not the panel).
+      document.addEventListener('click', event => {
+        if (state.status === 'manual_course' && event.isTrusted &&
+            event.target instanceof Element && event.target.closest('button[data-cy="select-course"]')) {
+          courseWasClicked = true;
+        }
+      }, true);
+    }
+    tab(state.titles.length ? 'list' : 'import');
   }
 
   function restore() {
+    if (!isEnrollPage) { buildPanel(); return; }
     if(state.phase==='submitted'){
       state.status='needs_confirmation';state.manualReason='После Enroll Now результат требует ручной проверки. Повторная отправка заблокирована.';save();
     }
@@ -2640,6 +2669,6 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore, {once:true});
   else restore();
 })();
-  }catch(e){error('Запуск Enrollments: '+e.message);}}
+  }catch(e){error('Запуск Enrollments: '+e.message);}
   });
 })();
