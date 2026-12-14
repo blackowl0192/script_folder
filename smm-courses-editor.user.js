@@ -1,32 +1,15 @@
 // ==UserScript==
 // @name         Редактор курсов для SMM курсов
 // @namespace    blackowl0192.woocommerce.course.products
-// @version      1.7.0
-// @description  Редактор WooCommerce: из Excel обновляет все поля либо выборочно Name, slug, Description, Regular price, lessons, Downloadable и обложку. Редактор дат, 1–5 потоков, проверка сохранения, аварийный стоп, журнал и отчёты.
-// @match        https://smmmaster.net/wp-admin/*
-// @match        https://smmmaster.net/wp-login.php*
-// @match        https://www.smmmaster.net/wp-admin/*
-// @match        https://www.smmmaster.net/wp-login.php*
-// @match        https://hottestcourse.com/wp-admin/*
-// @match        https://hottestcourse.com/wp-login.php*
-// @match        https://www.hottestcourse.com/wp-admin/*
-// @match        https://www.hottestcourse.com/wp-login.php*
-// @match        https://learnmarket.net/wp-admin/*
-// @match        https://learnmarket.net/wp-login.php*
-// @match        https://www.learnmarket.net/wp-admin/*
-// @match        https://www.learnmarket.net/wp-login.php*
-// @match        https://profcourse.com/wp-admin/*
-// @match        https://profcourse.com/wp-login.php*
-// @match        https://www.profcourse.com/wp-admin/*
-// @match        https://www.profcourse.com/wp-login.php*
-// @match        https://bestsocials.online/wp-admin/*
-// @match        https://bestsocials.online/wp-login.php*
-// @match        https://www.bestsocials.online/wp-admin/*
-// @match        https://www.bestsocials.online/wp-login.php*
+// @version      2.0.0
+// @description  Массовое редактирование товаров WooCommerce из Excel (название, slug, описание, цена, уроки, обложка) и случайные даты публикации. Шаблон Excel, проверка файла до старта, 1–5 потоков, аварийный стоп, отчёты.
+// @match        https://*/wp-admin/*
+// @match        https://*/wp-login.php*
 // @updateURL   https://raw.githubusercontent.com/blackowl0192/script_folder/main/smm-courses-editor.user.js
 // @downloadURL https://raw.githubusercontent.com/blackowl0192/script_folder/main/smm-courses-editor.user.js
 // @run-at       document-end
 // @noframes
+// @require      https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -37,27 +20,52 @@
 // ==/UserScript==
 
 /*
- * Independent script: does not replace the Tutor LMS Courses & Tutors Manager.
- * Import XLSX/XLS/CSV columns: ID | Name | Description | Regular price | lessons | img.
- * Excel ID is the WooCommerce product post ID, img is the 14-digit MEDIA FILE NAME,
- * NOT the internal WordPress attachment ID. Images must already be in Media Library.
- * Queue is shuffled once on import. Original Excel row numbers stay in all reports.
- * Select all fields or individual Name, slug, Description, Regular price,
- * ACF lessons, Downloadable and product image. Unselected editors are skipped.
- * No Update is submitted unless selected field checks pass; saved data is
- * verified via a separate read-only GET request.
- * Use one dashboard tab plus 1–5 fixed named worker tabs; each worker
- * navigates through its own assigned products in that same tab.
- * Emergency stop is persisted in Tampermonkey storage per site and run.
- * A POST already sent to WooCommerce cannot be cancelled; verification is GET-only.
+ * SMM Course Manager — массовое редактирование товаров WooCommerce из Excel и редактор дат.
+ *
+ * Сайты: встроенный список DEFAULT_SITES ниже плюс сайты, добавленные без правки кода —
+ * через меню Tampermonkey («Включить SMM Manager на этом сайте») или в панели «Сайты».
+ * На остальных wp-admin скрипт ничего не показывает, только пункт меню для включения.
+ *
+ * Excel: ID | Name | Description | Regular price | lessons | img (шаблон — кнопка «↓ Шаблон Excel»).
+ * ID — post ID товара WooCommerce; img — 14-значное ИМЯ ФАЙЛА в Media Library, не attachment ID.
+ * Update отправляется только после проверки полей; сохранение сверяется отдельным GET.
+ * 1–5 рабочих вкладок, каждая идёт по своей части очереди. Аварийный стоп хранится в Tampermonkey.
+ * Отправленный POST отменить нельзя; проверка после стопа выполняется только через GET.
  */
 
 (() => {
   'use strict';
-  const SCRIPT_VERSION='1.7.0';
-  const HOSTS = new Set(['smmmaster.net', 'hottestcourse.com', 'learnmarket.net', 'profcourse.com', 'bestsocials.online']);
+  // === Список сайтов по умолчанию. Другие сайты можно включить без правки кода: меню Tampermonkey или вкладка «Сайты». ===
+  const DEFAULT_SITES = ['smmmaster.net', 'hottestcourse.com', 'learnmarket.net', 'profcourse.com', 'bestsocials.online'];
+  const SITES_KEY = 'bwo.smm.manager.extra-sites.v1';
+  const UI_KEY = 'bwo.smm.manager.ui.v1';
+  const SCRIPT_VERSION = (typeof GM_info!=='undefined' && GM_info?.script?.version) || '2.0.0';
+  const normHost = h => String(h||'').trim().toLowerCase().replace(/^https?:\/\//,'').replace(/[/?#:].*$/,'').replace(/^www\./,'');
+  const extraSites = () => {const v=GM_getValue(SITES_KEY,[]);return Array.isArray(v)?v.filter(h=>typeof h==='string'):[];};
+  const allSites = () => [...new Set([...DEFAULT_SITES,...extraSites()])];
+  const validHost = h => /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h);
+  function addSite(value){
+    const h=normHost(value);
+    if(!validHost(h))throw new Error('Некорректный домен: '+(value||'(пусто)')+'. Пример: example.com');
+    if(!allSites().includes(h))GM_setValue(SITES_KEY,[...extraSites(),h]);
+    return h;
+  }
+  function removeSite(h){GM_setValue(SITES_KEY,extraSites().filter(x=>x!==h));}
   const SITE = location.hostname.replace(/^www\./, '');
-  if (location.protocol !== 'https:' || !HOSTS.has(SITE)) return;
+  if (location.protocol !== 'https:') return;
+  if (!allSites().includes(SITE)) {
+    if (location.pathname.startsWith('/wp-admin/'))
+      GM_registerMenuCommand('Включить SMM Manager на '+SITE, () => {
+        if (!confirm('Включить SMM Manager на '+SITE+'?\nОчереди и настройки этого сайта будут храниться отдельно. Страница перезагрузится.')) return;
+        addSite(SITE); location.reload();
+      });
+    return;
+  }
+  if (extraSites().includes(SITE))
+    GM_registerMenuCommand('Отключить SMM Manager на '+SITE, () => {
+      if (!confirm('Отключить SMM Manager на '+SITE+'? Сохранённые очереди не удаляются.')) return;
+      removeSite(SITE); location.reload();
+    });
   const ORIGIN = location.origin;
   // A small emergency launcher remains visible if the main UI fails to initialize.
   // It is removed after the full panel has mounted successfully.
@@ -77,11 +85,11 @@
     };
   }
   bootLauncher.onclick=()=>{if(panel&&root){panel.classList.remove('hidden');root.getElementById('pill')?.classList.add('hidden');}};
-  // Excel is optional at startup: an unavailable CDN must never hide the manager UI.
+  // Excel-библиотека подключается через @require. Запасной вариант — загрузка с CDN по требованию.
   const XLSX_URL='https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
   let sheetLib=null, sheetLoading=null;
   function getXLSX(){
-    return sheetLib || (typeof unsafeWindow!=='undefined' && unsafeWindow.XLSX) || null;
+    return sheetLib || (typeof XLSX!=='undefined' ? XLSX : null) || (typeof unsafeWindow!=='undefined' && unsafeWindow.XLSX) || null;
   }
   function ensureXLSX(){
     if(getXLSX())return Promise.resolve(getXLSX());
@@ -162,7 +170,7 @@
   const error = (message,fatal=false) => Object.assign(new Error(message),{fatal});
   const STOP = Symbol('stopped');
   const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const empty = () => ({version:1,rows:[],logs:[],filename:'',run:'',index:-1,phase:'idle',running:false,paused:false,owner:'',single:false,stopAfterVerify:false,settings:{delay:3,stopOnError:true,workers:1,fields:allFields()},updated:''});
+  const empty = () => ({version:1,rows:[],logs:[],filename:'',run:'',index:-1,phase:'idle',running:false,paused:false,owner:'',single:false,stopAfterVerify:false,settings:{delay:3,stopOnError:true,workers:1,shuffle:true,fields:allFields()},updated:''});
   let state = GM_getValue(KEY,null)||empty();
 
   // Every worker has an independent state key; the dashboard only merges read-only snapshots.
@@ -1061,7 +1069,7 @@
       workbook=xlsx.read(await file.arrayBuffer(),{type:'array',cellDates:false});importFile=file.name;
       $('filename').textContent=file.name;
       $('sheet').innerHTML=workbook.SheetNames.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join('');
-      $('mapping').classList.remove('hidden');setMapping();switchTab('import');
+      $('mapping').classList.remove('hidden');$('mappingEmpty').classList.add('hidden');setMapping();switchTab('import');render();
     }catch(ex){notice(ex.message||String(ex));}
   }
   function setMapping(){
@@ -1131,12 +1139,16 @@
       if(!rows.length)throw error('В Excel нет данных.');
       if(state.rows.length&&!confirm('Заменить текущую очередь? Для сохранения истории сначала скачайте отчёт.'))return;
       const previous=state.settings;state=empty();state.settings={...previous,fields:{...fields}};
-      state.filename=importFile;state.rows=shuffle(rows);
-      page=0;persist();switchTab('queue');
-      log('info','Импортировано '+rows.length+' товаров. Выбраны поля: '+
+      const mix=state.settings.shuffle!==false;
+      state.filename=importFile;state.rows=mix?shuffle(rows):rows;
+      page=0;preflightJob=null;persist();switchTab('queue');
+      const invalid=rows.filter(r=>r.invalid).length;
+      log(invalid?'warn':'info','Импортировано '+rows.length+' товаров. Выбраны поля: '+
         selectedFieldKeys().map(k=>FIELD_LABELS[k]).join(', ')+
-        '. Ошибочных строк: '+rows.filter(r=>r.invalid).length+
-        '. Очередь перемешана, номера строк Excel сохранены.');
+        '. Ошибочных строк: '+invalid+
+        (mix?'. Очередь перемешана, номера строк Excel сохранены.':'. Порядок как в Excel.'));
+      if(invalid)notice('Строк с ошибками в файле: '+invalid+'. Они помечены в очереди и будут пропущены, причина видна в каждой строке. Чтобы исправить — поправьте Excel и загрузите заново.');
+      if($('preflightOn').checked)preflight().catch(ex=>{if(preflightJob)preflightJob.running=false;notice('Проверка файла: '+(ex.message||ex));renderPreflight();render();});
     }catch(ex){notice(ex.message||String(ex));}
   }
 
@@ -1160,7 +1172,7 @@
     if(!editable())return;
     if(!confirm(`Очистить очередь, журнал и настройки для ${SITE}? Изменения в WooCommerce сохранятся.`))return;
     release();state=empty();persist();workbook=null;importFile='';page=0;filter='all';search='';
-    $('filename').textContent='Данные Excel обрабатываются локально';$('sheet').innerHTML='';$('file').value='';$('mapping').classList.add('hidden');
+    $('filename').textContent='Файл читается только в вашем браузере и никуда не отправляется';$('sheet').innerHTML='';$('file').value='';$('mapping').classList.add('hidden');$('mappingEmpty').classList.remove('hidden');preflightJob=null;renderPreflight();
     for(const k of Object.keys(ALIAS))$(`map-${k}`).innerHTML='';
     $('search').value='';$('filter').value='all';panel.querySelector('.wc-detail')?.remove();panel.querySelector('.wc-error')?.remove();switchTab('import');
   }
@@ -1210,7 +1222,7 @@
       &&`${r.name} ${r.id} ${r.img}`.toLowerCase().includes(search.toLowerCase()));
     const pages=Math.max(1,Math.ceil(list.length/25));page=Math.min(page,pages-1);
     $('pages').textContent=`${page+1} / ${pages}`;$('prev').disabled=page===0;$('next').disabled=page>=pages-1;
-    if(!list.length){$('rows').innerHTML='<div class="empty"><b>Нет товаров</b>Импортируйте Excel или измените фильтр.</div>';return;}
+    if(!list.length){$('rows').innerHTML=state.rows.length||doneTab?'<div class="empty"><b>Нет товаров</b>Измените поиск или фильтр.</div>':'<div class="empty"><b>Очередь пуста</b>Загрузите Excel-файл с товарами.<br><br><button class="primary" data-goto-import>Перейти к импорту</button></div>';$('rows').querySelector('[data-goto-import]')?.addEventListener('click',()=>switchTab('import'));return;}
     $('rows').innerHTML=`<table><thead><tr><th style="width:48px">Excel</th><th>Товар</th><th style="width:68px">Цена</th><th style="width:96px">Статус</th><th style="width:42px"></th></tr></thead><tbody>`+
       list.slice(page*25,page*25+25).map(r=>`<tr class="${state.rows[state.index]===r?'current-row':''}"><td>${r.excelRow}</td><td><strong title="${esc(r.name||'Товар ID '+r.id)}">${esc(r.name||'Товар ID '+r.id)}</strong><small>ID ${esc(r.id)} · img ${esc(r.img||'—')} · ${esc(r.message||'')}</small></td><td>${esc(r.price??'—')}</td><td><span class="tag ${esc(r.status)}">${STATUSES[r.status]}</span></td><td><button data-detail="${esc(r.key)}">⋯</button></td></tr>`).join('')+'</tbody></table>';
     $('rows').querySelectorAll('[data-detail]').forEach(el=>el.onclick=()=>detail(state.rows.find(r=>r.key===el.dataset.detail)));
@@ -1220,6 +1232,7 @@
     if(!root)return;
     if(!IS_COURSE_WORKER && !working)state=mergedCourseState();
     const count=statuses=>state.rows.filter(r=>statuses.includes(r.status)).length;
+    const fields0=selectedFields();
     $('total').textContent=state.rows.length;$('done').textContent=count(['done']);$('pending').textContent=count(['pending',...ACTIVE]);$('failed').textContent=count(['error','review']);
     $('bar').style.width=(state.rows.length?100*count(['done','skipped'])/state.rows.length:0)+'%';
     const current=state.rows[state.index];
@@ -1238,21 +1251,36 @@
        ' вкладок с активной блокировкой. Новые Update запрещены.'):
       ws.length?('Рабочие вкладки: '+ws.filter(x=>x.live).length+'/'+ws.length+' · '+ws.map(x=>'№'+x.id+': '+x.done+'/'+x.total+(x.live?' работает':'')).join(' · ')):
       (working||state.running)?(halted?'Остановка после текущей операции':`${STATUSES[current?.status]||'Работа'} · ${current?.name||current?.id||''}`):
-      state.paused?'На паузе — нажмите Продолжить':state.rows.length?`${state.filename} · ${SITE}`:'Загрузите Excel с товарами';
+      preflightJob?.running?'Проверяю файл на сайте (только чтение)…':
+      state.paused?'На паузе — нажмите «▶ Продолжить»':
+      !state.rows.length?'Начните с вкладки «1. Импорт Excel»: скачайте шаблон и загрузите файл':
+      !state.rows.some(r=>r.status==='pending'||ACTIVE.has(r.status))?`${state.filename} · очередь завершена — скачайте «↓ Отчёт»`:
+      !state.rows.some(r=>['done','review','skipped'].includes(r.status))?`${state.filename} · дальше: «Пробный запуск (1 товар)», затем «▶ Начать»`:
+      `${state.filename} · ${SITE}`;
     const hasWork=state.rows.some(x=>x.status==='pending'||ACTIVE.has(x.status)) &&
       selectedFieldKeys().length>0;
     const isActive=working||!!state.running||(poolBusy()&&!canRestartAfterStop);
-    $('start').disabled=isActive||!hasWork;$('one').disabled=isActive||!hasWork;
+    const checking=!!preflightJob?.running;
+    $('start').disabled=isActive||!hasWork||checking;$('one').disabled=isActive||!hasWork||checking;
+    $('dot').classList.toggle('run',isActive);
     $('stop').disabled=!isActive;$('pause').disabled=!isActive||halted;
     // Important: emergency stop is enabled even when a worker is hung, paused or
     // cannot report an active lease. It is disabled only after acknowledgement.
     $('stopAll').disabled=!pool?.workers?.length||stoppedPool;
+    // Аварийный стоп показывается только когда есть что останавливать.
+    $('stopAll').classList.toggle('hidden',!pool?.workers?.length||(!isActive&&!stoppedPool&&!state.rows.some(r=>ACTIVE.has(r.status))));
+    if(stoppedPool)$('stopAll').textContent='■ Аварийный стоп отправлен';else $('stopAll').textContent='■ АВАРИЙНЫЙ СТОП ВСЕХ';
     const hasUnverified=state.rows.some(r=>r.expected&&r.saveAt&&['saving','verifying','review'].includes(r.status));
     $('verifyStalled').disabled=working||IS_COURSE_WORKER||!hasUnverified||
       !!pool?.workers?.some(activeLease)||!!(pool&&Date.now()-pool.createdAt<20000);
     $('start').textContent=state.paused||state.rows.some(x=>ACTIVE.has(x.status))?'▶ Продолжить':'▶ Начать';
     $('retry').disabled=isActive||!state.rows.some(x=>x.status==='error'&&!x.invalid);
-    $('load').disabled=isActive;$('reset').disabled=isActive;
+    $('load').disabled=isActive||!workbook||checking;$('reset').disabled=isActive||checking;
+    $('shuffle').checked=state.settings.shuffle!==false;$('shuffle').disabled=isActive;
+    {
+      const need={sheet:true,id:true,name:fields0.name||fields0.slug,description:fields0.description,price:fields0.price,lessons:fields0.lessons,img:fields0.img};
+      root.querySelectorAll('.maprow').forEach(el=>el.classList.toggle('hidden',!need[el.dataset.map]));
+    }
     $('delay').disabled=isActive;$('stopOnError').disabled=isActive;$('workers').disabled=isActive;
     $('delay').value=state.settings.delay;$('stopOnError').checked=!!state.settings.stopOnError;
     $('workers').value=Math.max(1,Math.min(5,Number(state.settings.workers)||1));
@@ -1271,8 +1299,212 @@
     if(['queue','processed'].includes(tab))renderRows();if(tab==='log')renderLog();
   }
 
+  // === Инструкция «Как работать» (модуль курсов) ===
+  function helpHTML(){
+    return `<h3>Быстрый старт</h3>
+      <ol>
+        <li>Войдите в wp-admin сайта <b>${esc(SITE)}</b> под администратором.</li>
+        <li>Откройте «1. Импорт Excel» и нажмите <b>«↓ Шаблон Excel»</b>. Заполните его: одна строка — один товар. <button type="button" id="helpTemplate" class="soft">↓ Скачать шаблон</button></li>
+        <li>В шаге 2 отметьте, <b>что обновлять</b>, например «Только цену». Тогда в файле достаточно колонок ID и Regular price.</li>
+        <li>Выберите файл и проверьте, что колонки сопоставились верно. Нажмите <b>«Загрузить в очередь»</b>. Скрипт проверит товары и картинки на сайте и покажет «было → станет». На этом шаге ничего не сохраняется.</li>
+        <li>Нажмите <b>«Пробный запуск (1 товар)»</b>. Откроется рабочая вкладка, товар сохранится и пройдёт проверку. Откройте его на сайте и убедитесь, что всё верно.</li>
+        <li>Нажмите <b>«▶ Начать»</b>. Не закрывайте рабочие вкладки до конца. В конце скачайте <b>«↓ Отчёт»</b>.</li>
+      </ol>
+      <details open><summary>Колонки Excel</summary><table class="cols"><tbody>
+        <tr><td><b>ID</b></td><td>ID товара WooCommerce. Его видно при наведении на товар в списке «Товары» (ID: 12345) или в адресе редактирования <code>post.php?post=12345</code>. Нужна всегда.</td></tr>
+        <tr><td><b>Name</b></td><td>Новое название. Из него же автоматически делается URL (slug), если отмечено «URL / slug».</td></tr>
+        <tr><td><b>Description</b></td><td>Описание в HTML, как во вкладке «Текст» редактора WordPress. Скрипты, iframe и формы запрещены.</td></tr>
+        <tr><td><b>Regular price</b></td><td>Обычная цена: 49,90 · 49.90 · 49,90 € — всё подходит. Не больше двух знаков после запятой.</td></tr>
+        <tr><td><b>lessons</b></td><td>Количество уроков (поле ACF), целое число.</td></tr>
+        <tr><td><b>img</b></td><td>Имя файла обложки из «Медиафайлов» без расширения: ровно 14 цифр (файл 20240115123045.jpg → 20240115123045). Картинка должна быть уже загружена. В Excel сделайте у колонки формат «Текстовый», иначе число превратится в 2,02E+13.</td></tr>
+      </tbody></table></details>
+      <details><summary>Статусы в очереди</summary><p><b>В очереди</b> — ждёт. <b>Выполнено</b> — сохранено и подтверждено повторным чтением с сайта. <b>Проверить</b> — сохранение отправлено, но данные на сайте не совпали; повторно скрипт такой товар не сохраняет. Откройте «⋯» → «Проверить без Update» или проверьте вручную. <b>Ошибка</b> — товар не изменён или файл содержит ошибку (причина видна в строке).</p></details>
+      <details><summary>Если что-то пошло не так</summary><ul>
+        <li><b>Ⅱ Пауза</b> — закончить текущий товар и остановиться. <b>■ Стоп</b> — остановиться как можно раньше.</li>
+        <li><b>■ АВАРИЙНЫЙ СТОП ВСЕХ</b> появляется во время работы. Он мгновенно запрещает новые сохранения во всех рабочих вкладках. Он же есть в рабочих вкладках слева внизу и в меню Tampermonkey. Уже отправленное сохранение отменить нельзя — такие товары потом проверьте через «Ещё → Проверить зависшие».</li>
+        <li>Ошибка в строке Excel — исправьте файл и загрузите его заново. Ошибка на сайте (например, не найдена картинка) — устраните причину и выберите «Ещё → Вернуть ошибки в очередь».</li>
+        <li>Не редактируйте товары вручную, пока скрипт работает.</li>
+      </ul></details>
+      <details><summary>Потоки и скорость</summary><p>В «Настройках» можно выбрать 1–5 потоков. При старте откроется столько же рабочих вкладок. Каждая обрабатывает свою часть очереди и переходит к следующему товару в той же вкладке. Например, 400 товаров в 5 потоков — это пять вкладок примерно по 80 товаров. Если браузер блокирует вкладки, разрешите всплывающие окна для сайта.</p></details>
+      <details><summary>Сайты</summary><p>Скрипт работает на сайтах из раздела <b>«Сайты»</b> (кнопка вверху панели). Добавить свой сайт можно там или через меню Tampermonkey на странице wp-admin этого сайта: «Включить SMM Manager на …». Очереди и настройки у каждого сайта свои.</p></details>
+      <details><summary>Ограничения</summary><p>Рассчитано на классический редактор WordPress + WooCommerce и поле ACF «lessons». Если на сайте нет нужного поля, скрипт остановится до сохранения. Неотмеченные поля не трогаются. Данные Excel не покидают ваш браузер.</p></details>
+      <p><button type="button" id="helpWelcome">Показать приветствие ещё раз</button></p>`;
+  }
+
+  // === Шаблон Excel ===
+  async function downloadTemplate(){
+    try{
+      const xlsx=await ensureXLSX();
+      const wb=xlsx.utils.book_new();
+      const rows=[['ID','Name','Description','Regular price','lessons','img'],
+        [12345,'SMM с нуля: продвижение в Instagram','<p>Пошаговый курс по продвижению.</p>\n<ul><li>12 уроков</li><li>Доступ навсегда</li></ul>','49,90',12,'20240115123045'],
+        [12346,'Таргетированная реклама для начинающих','<p>Настройка рекламы за 7 дней.</p>','39.00',8,'20240115123046']];
+      const ws=xlsx.utils.aoa_to_sheet(rows);
+      ws['!cols']=[{wch:9},{wch:42},{wch:55},{wch:14},{wch:9},{wch:17}];
+      for(let r=2;r<=rows.length;r++){const c=ws['F'+r];if(c){c.t='s';c.z='@';}}
+      xlsx.utils.book_append_sheet(wb,ws,'Товары');
+      const info=xlsx.utils.aoa_to_sheet([
+        ['Колонка','Что писать','Обязательно?'],
+        ['ID','ID товара WooCommerce: число из адреса редактирования post.php?post=12345','Всегда'],
+        ['Name','Новое название товара. Из него же делается URL (slug)','Если меняете название или slug'],
+        ['Description','Описание в HTML (как во вкладке «Текст» редактора)','Если меняете описание'],
+        ['Regular price','Цена: 49,90 или 49.90. Не больше 2 знаков после запятой','Если меняете цену'],
+        ['lessons','Количество уроков, целое число','Если меняете уроки'],
+        ['img','Имя файла обложки в Медиафайлах без расширения — 14 цифр. Формат ячейки: Текстовый','Если меняете обложку'],
+        [],
+        ['Примеры строк на листе «Товары» замените своими данными. Ненужные колонки можно удалить.']]);
+      info['!cols']=[{wch:14},{wch:80},{wch:30}];
+      xlsx.utils.book_append_sheet(wb,info,'Инструкция');
+      xlsx.writeFile(wb,'smm-products-template.xlsx');
+    }catch(ex){notice('Не удалось создать шаблон: '+(ex.message||ex));}
+  }
+
+  // === Раздел «Сайты» ===
+  function renderSites(){
+    if(!root)return;
+    const box=$('sites');if(!box)return;
+    const extra=extraSites();
+    const stats=h=>{
+      const d=GM_getValue('bwo.wc.course.product.v1.'+h,null);const rows=Array.isArray(d?.rows)?d.rows:[];
+      if(!rows.length)return '<small>очереди нет</small>';
+      const c=st=>rows.filter(r=>st.includes(r.status)).length;
+      return `${c(['done'])}/${rows.length} готово${c(['error','review'])?` · <span class="bad">${c(['error','review'])} ошиб.</span>`:''}`;
+    };
+    box.innerHTML=`<h3>Сайты, где работает скрипт</h3>
+      <table><thead><tr><th>Сайт</th><th style="width:38%">Очередь курсов</th><th style="width:90px"></th></tr></thead><tbody>${allSites().map(h=>`<tr${h===SITE?' class="current-row"':''}><td><a href="https://${esc(h)}/wp-admin/" target="_blank" rel="noopener">${esc(h)}</a>${h===SITE?' <small>· этот сайт</small>':''}</td><td>${stats(h)}</td><td>${extra.includes(h)?`<button data-remove-site="${esc(h)}">Отключить</button>`:'<small>встроен</small>'}</td></tr>`).join('')}</tbody></table>
+      <h3>Добавить сайт</h3>
+      <div class="tools"><input id="siteNew" placeholder="example.com" style="flex:1"><button class="primary" id="siteAdd">Добавить</button></div>
+      <p class="hint" id="siteMsg">Сайт должен быть на WordPress + WooCommerce. После добавления откройте его wp-admin — панель появится там. Другой способ: на странице wp-admin нужного сайта откройте меню Tampermonkey → «Включить SMM Manager на …».</p>`;
+    box.querySelector('#siteAdd').onclick=()=>{
+      let text;try{const h=addSite(box.querySelector('#siteNew').value);text='Сайт '+h+' включён. Откройте https://'+h+'/wp-admin/, чтобы начать работу.';}
+      catch(ex){text=ex.message;}
+      renderSites();$('siteMsg').textContent=text;
+    };
+    box.querySelectorAll('[data-remove-site]').forEach(b=>b.onclick=()=>{
+      const h=b.dataset.removeSite;if(!confirm('Отключить '+h+'? Очереди сайта сохранятся.'))return;removeSite(h);renderSites();
+    });
+  }
+
+  // === Проверка файла на сайте до старта: только GET, ничего не сохраняется ===
+  let preflightJob=null;
+  async function runPool(items,limit,fn){let i=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const k=i++;await fn(items[k],k);}}));}
+  async function fetchProductInfo(id){
+    const response=await fetch(productURL(id),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000)});
+    const target=new URL(response.url||productURL(id),ORIGIN);
+    if(/\/wp-login\.php$/.test(target.pathname))throw error('Нужно заново войти в WordPress.',true);
+    const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+    if(doc.querySelector('#loginform'))throw error('Нужно заново войти в WordPress.',true);
+    const form=doc.querySelector('form#post');
+    if(!form)return {missing:true,reason:'Товар с таким ID не найден на сайте '+SITE+'.'};
+    if(String(form.querySelector('[name="post_ID"]')?.value||'').trim()!==String(id))return {missing:true,reason:'WordPress открыл другую запись.'};
+    const type=String(form.querySelector('#post_type,[name="post_type"]')?.value||'');
+    if(type&&type!=='product')return {missing:true,reason:'ID '+id+' — это не товар WooCommerce (тип записи: '+type+').'};
+    const lessons=form.querySelector('#acf-field_6502c6f7841f9,input[name="acf[field_6502c6f7841f9]"],.acf-field[data-name="lessons"] input');
+    const img=doc.querySelector('#postimagediv #set-post-thumbnail img[src],#postimagediv img[src]')?.getAttribute('src')||'';
+    return {name:form.querySelector('input#title')?.value??'',price:form.querySelector('#_regular_price')?.value??'',
+      lessons:lessons?.value??'',image:imageStem(img),description:form.querySelector('textarea#content')?.value??''};
+  }
+  async function mediaExists(stem){
+    const body=new URLSearchParams({action:'query-attachments','query[s]':stem,'query[posts_per_page]':'40','query[post_mime_type]':'image'});
+    const response=await fetch(ORIGIN+'/wp-admin/admin-ajax.php',{method:'POST',credentials:'same-origin',body,signal:AbortSignal.timeout(30000)});
+    const json=await response.json();
+    if(!json?.success||!Array.isArray(json.data))throw error('Медиатека не ответила.');
+    return json.data.some(a=>imageStem(a.url)===stem||imageStem(a.filename)===stem||String(a.title||'').trim().toLowerCase()===stem);
+  }
+  function patchRow(key,fn){
+    if(!IS_COURSE_WORKER&&!working)state=mergedCourseState();
+    const row=state.rows.find(r=>r.key===key);if(!row)return;
+    fn(row);persist();
+  }
+  async function preflight(){
+    if(preflightJob?.running||IS_COURSE_WORKER)return;
+    const fields=selectedFields(state.settings);
+    const rows=state.rows.filter(r=>!r.invalid&&r.status==='pending');
+    const job={running:true,cancel:false,done:0,total:rows.length,ok:0,missing:0,failed:0,
+      imgTotal:0,imgDone:0,imgMissing:0,imgUnchecked:false,preview:[],fields,stopped:''};
+    preflightJob=job;switchTab('queue');renderPreflight();
+    log('info','Проверка файла на сайте: '+rows.length+' товаров (только чтение).');
+    let last=0;const tick=()=>{if(Date.now()-last>400){last=Date.now();renderPreflight();render();}};
+    await runPool(rows,3,async r=>{
+      if(job.cancel)return;
+      try{
+        const info=await fetchProductInfo(r.id);
+        if(info.missing){
+          job.missing++;
+          patchRow(r.key,x=>{x.status='error';x.invalid=true;x.message=info.reason+' Исправьте ID в Excel.';});
+        }else{
+          job.ok++;
+          patchRow(r.key,x=>{x.siteBefore={name:info.name,price:info.price,lessons:info.lessons,image:info.image};x.message='Найден на сайте';});
+          if(job.preview.length<5)job.preview.push({row:r,info});
+        }
+      }catch(ex){
+        job.failed++;
+        if(ex.fatal){job.cancel=true;job.stopped=ex.message;}
+      }
+      job.done++;tick();
+    });
+    if(fields.img&&!job.cancel){
+      const current=mergedCourseState();
+      const byStem=new Map();
+      for(const r of current.rows)if(!r.invalid&&r.status==='pending'&&r.img)(byStem.get(r.img)||byStem.set(r.img,[]).get(r.img)).push(r.key);
+      job.imgTotal=byStem.size;tick();
+      await runPool([...byStem.keys()],3,async stem=>{
+        if(job.cancel||job.imgUnchecked)return;
+        try{
+          if(!await mediaExists(stem)){
+            job.imgMissing++;
+            for(const key of byStem.get(stem))patchRow(key,x=>{x.status='error';x.message='Картинка '+stem+' не найдена в Медиафайлах. Загрузите её и выберите «Ещё → Вернуть ошибки в очередь».';});
+          }
+        }catch{job.imgUnchecked=true;}
+        job.imgDone++;tick();
+      });
+    }
+    job.running=false;
+    log(job.missing||job.imgMissing?'warn':'ok','Проверка файла завершена: найдено '+job.ok+' из '+job.total+
+      ' товаров'+(job.missing?', не найдено '+job.missing:'')+(job.imgTotal?', картинок не найдено: '+job.imgMissing+' из '+job.imgTotal:'')+
+      (job.failed?', не удалось проверить: '+job.failed:'')+(job.cancel?' (остановлена)':'')+'.');
+    renderPreflight();render();
+  }
+  function renderPreflight(){
+    const box=root&&$('preflight');if(!box)return;
+    const job=preflightJob;
+    if(!job){box.classList.add('hidden');return;}
+    box.classList.remove('hidden');
+    if(job.running){
+      const pct=job.imgTotal&&job.done>=job.total?Math.round(100*job.imgDone/job.imgTotal):Math.round(100*job.done/Math.max(1,job.total));
+      box.className='check running';
+      box.innerHTML=`<div class="row"><b>Проверяю файл на сайте…</b><span class="space"></span><button id="pfCancel">Остановить проверку</button></div>
+        <div class="hint">${job.done<job.total?`Товары: ${job.done} из ${job.total}`:`Картинки: ${job.imgDone} из ${job.imgTotal}`} · только чтение, ничего не сохраняется</div><div class="progress"><i style="width:${pct}%"></i></div>`;
+      box.querySelector('#pfCancel').onclick=()=>{job.cancel=true;};
+      return;
+    }
+    const bad=job.missing||job.imgMissing;
+    const diffRow=(label,from,to)=>`<tr><td>${label}</td><td>${esc(from||'—')}</td><td>${esc(to||'—')}</td></tr>`;
+    const short=v=>{v=String(v||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();return v.length>70?v.slice(0,70)+'…':v;};
+    const preview=job.preview.map(({row,info})=>{
+      const f=job.fields;const parts=[];
+      if(f.name)parts.push(diffRow('Название',info.name,row.name));
+      if(f.price)parts.push(diffRow('Цена',info.price,row.price?.replace('.',',')));
+      if(f.lessons)parts.push(diffRow('Уроков',info.lessons,row.lessons));
+      if(f.img)parts.push(diffRow('Обложка',info.image,row.img));
+      if(f.description)parts.push(diffRow('Описание',short(info.description),short(row.description)));
+      return `<tr class="ph"><td colspan="3"><b>Строка ${row.excelRow} · ID ${esc(row.id)}</b></td></tr>${parts.join('')}`;
+    }).join('');
+    box.className='check '+(bad||job.failed?'warn':'ok');
+    box.innerHTML=`<div class="row"><b>${bad?'⚠ Проверка нашла проблемы':job.cancel?'Проверка остановлена':'✓ Файл проверен'}</b><span class="space"></span><button id="pfHide">Скрыть</button></div>
+      <ul>
+        <li>Товары найдены: <b>${job.ok}</b> из ${job.total}${job.missing?` · <span class="bad">не найдено: ${job.missing}</span> — помечены ошибкой, исправьте ID в Excel`:''}</li>
+        ${job.imgTotal?`<li>Картинки в медиатеке: ${job.imgUnchecked?'<span class="bad">проверить не удалось</span>':`<b>${job.imgTotal-job.imgMissing}</b> из ${job.imgTotal}${job.imgMissing?` · <span class="bad">нет: ${job.imgMissing}</span>`:''}`}</li>`:''}
+        ${job.failed?`<li class="bad">Не удалось проверить: ${job.failed}${job.stopped?' — '+esc(job.stopped):''}</li>`:''}
+      </ul>
+      ${preview?`<details open><summary>Было → станет (первые ${job.preview.length})</summary><table class="diff"><thead><tr><th style="width:90px">Поле</th><th>Сейчас на сайте</th><th>Будет</th></tr></thead><tbody>${preview}</tbody></table></details>`:''}
+      <p class="hint">Всё верно? Нажмите <b>«Пробный запуск (1 товар)»</b>, проверьте товар на сайте, затем <b>«▶ Начать»</b>.</p>`;
+    box.querySelector('#pfHide').onclick=()=>{preflightJob=null;renderPreflight();};
+  }
+
   // Register additional functions here without changing the shared panel or queue engines.
   const MODULES = [];
+  const dateCtx = {SITE,ORIGIN};
   function registerModule(module){
     if(!module?.id||!module?.title||!module?.container||MODULES.some(m=>m.id===module.id))
       throw new Error('Некорректный или повторяющийся модуль SMM');
@@ -1280,13 +1512,18 @@
   }
   registerModule({id:'courses',title:'Редактор курсов',container:'course-content'});
   registerModule({id:'dates',title:'Редактор дат',container:'date-content',
-    mount:()=>initializeDateManager(root,{SITE,ORIGIN})});
+    mount:()=>initializeDateManager(root,dateCtx)});
+  registerModule({id:'sites',title:'Сайты',container:'sites-content',mount:renderSites});
+  const isWorkerPage=()=>IS_COURSE_WORKER||SMM_PARAMS.get('smm_manager')==='date-worker';
+  const currentModule=()=>root?.querySelector('[data-module].active')?.dataset.module||'courses';
   function selectModule(name){
     if(!root)return;
     const chosen=MODULES.some(m=>m.id===name)?name:MODULES[0].id;
     MODULES.forEach(m=>$(m.container).classList.toggle('hidden',m.id!==chosen));
     root.querySelectorAll('[data-module]').forEach(b=>b.classList.toggle('active',b.dataset.module===chosen));
-    GM_setValue(MODE_KEY,chosen);
+    panel?.querySelector('.wc-error')?.remove();
+    if(chosen!=='sites')GM_setValue(MODE_KEY,chosen);
+    if(chosen==='sites')renderSites();
   }
   function openDashboard(){
     const url=ORIGIN+'/wp-admin/index.php?smm_manager=dashboard';
@@ -1453,6 +1690,28 @@
     .log{display:grid;grid-template-columns:66px 48px 1fr;gap:8px;font-size:11px;padding:8px 0;border-bottom:1px solid #edf1f6;overflow-wrap:anywhere}.log time{color:#8c98a8}.log.error{color:#a63e30}.log.ok{color:#167b53}.empty{text-align:center;color:#8390a0;padding:32px 16px}.empty b{display:block;color:#263a55;font-size:15px}.help h3{font-size:13px;color:#2c405c}.help p,.help li{font-size:12px;color:#62748c}.help ol{padding-left:22px}
     button.pill{position:fixed;right:18px;bottom:18px;color:#fff!important;background:#14263e!important;border:1px solid #365875!important;border-radius:13px;padding:12px 18px;box-shadow:0 8px 30px #0b234044;font-weight:700}button.pill:hover,button.pill:focus-visible{color:#fff!important;background:#294e79!important;border-color:#5e88b4!important}
     .wc-error{position:absolute;bottom:52px;left:15px;right:15px;z-index:9;background:#fff1ef;border:1px solid #f0c1b8;color:#9f3e34;padding:12px;border-radius:10px;box-shadow:0 8px 25px #0002}.wc-error button{float:right;padding:1px 6px}.wc-detail{position:absolute;inset:60px 12px 12px;z-index:6;background:#fff;border:1px solid #d4e0ef;box-shadow:0 10px 35px #0003;border-radius:12px;padding:15px;overflow:auto}.wc-detail header{display:flex;justify-content:space-between}.wc-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 monospace;background:#f6f8fc;padding:10px;border-radius:8px}.wc-detail a{color:#2863da}.wc-detail .actions{padding:0}
+    .dot{width:8px;height:8px;border-radius:50%;background:#93a1b3;flex:none;display:inline-block;margin-right:8px;vertical-align:middle}.dot.run{background:#3974ee;box-shadow:0 0 0 4px #e5edff}
+    .space{flex:1}.soft{background:#eef4ff;color:#2458ce;border-color:#c9d8f6}
+    .step{border:1px solid #e3e9f2;border-radius:12px;padding:12px 14px;margin-bottom:12px;background:#fff}
+    .step h4{margin:0 0 6px;font-size:13px;color:#22395a;display:flex;gap:8px;align-items:center}
+    .num{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#346cdf;color:#fff;font-size:11px;flex:none}
+    .step .drop{margin:8px 0 0}
+    .mapping{display:flex!important;flex-direction:column;gap:8px}
+    .maprow{display:grid;grid-template-columns:130px minmax(0,1fr);gap:2px 10px;align-items:center}.maprow label{color:#3e5272;font-weight:600}.maprow small{grid-column:2;font-size:11px;color:#7d8ca0}
+    details.more{position:relative;display:inline-block}details.more>summary{list-style:none;cursor:pointer;border:1px solid #d9e1eb;border-radius:9px;padding:8px 12px;font-weight:600;color:#26354c;background:#fff;user-select:none}details.more>summary::-webkit-details-marker{display:none}details.more[open]>summary{background:#edf3fa}
+    details.more .menu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;background:#fff;border:1px solid #d6e0ee;border-radius:10px;box-shadow:0 10px 30px #12243a33;padding:6px;display:flex;flex-direction:column;gap:4px;min-width:260px}
+    details.more .menu button{text-align:left;border-color:transparent}details.more .menu button:hover{border-color:#d9e1eb}
+    .welcome{position:absolute;inset:0;z-index:40;background:#14263ecc;display:grid;place-items:center;padding:16px}
+    .welcome .card{background:#fff;border-radius:16px;max-width:560px;width:100%;max-height:100%;overflow:auto;padding:22px 24px;box-shadow:0 20px 60px #0006}
+    .welcome h2{margin:0 0 8px;font-size:19px;color:#14263e}.welcome p{color:#4d607a}
+    .steps3{padding-left:22px;color:#2a3d58}.steps3 li{margin:8px 0}
+    .check{border:1px solid #d5e1f1;background:#f5f8fe;border-radius:12px;padding:10px 14px;margin-bottom:12px}.check.ok{border-color:#bfe3cf;background:#f1fbf5}.check.warn{border-color:#f0d2a8;background:#fff8ec}
+    .check .row{display:flex;gap:8px;align-items:center}.check ul{margin:6px 0;padding-left:20px}.check .progress{margin:8px 0 0}
+    .bad{color:#b24b28}
+    table.diff td,table.cols td{white-space:normal;overflow-wrap:anywhere}table.diff tr.ph td{background:#eef3fb}
+    .help details{border:1px solid #e3e9f2;border-radius:10px;padding:8px 12px;margin:8px 0}.help summary{cursor:pointer;font-weight:600;color:#2c405c}.help code{background:#f2f5fa;padding:1px 4px;border-radius:4px}
+    #sites h3{font-size:13px;color:#2c405c}#sites a{color:#2863da}
+    .module-nav button.active{background:#2e64ce!important;color:#fff!important;border-color:#2e64ce!important}
     @media(max-width:540px){.panel{right:7px;bottom:7px;width:calc(100vw - 14px);height:min(650px,calc(100vh - 14px))}.stats{gap:4px}.stat{padding:6px}.actions button{font-size:11px;padding:6px}.tabs{gap:11px}}
   `;
 function initializeDateManager(root, context) {
@@ -1472,7 +1731,6 @@ function initializeDateManager(root, context) {
     window.name === workerName && sessionStorage.getItem(DATE_WORKER_SESSION) === '1';
 
   const STORAGE = 'bwo.smm.dates.v2.' + SITE;
-  const LEGACY_STORAGE = 'smmmaster_dates_v1_state';
   const DEFAULT_DATE_TO = new Date().toISOString().slice(0,10);
   const DEFAULT_DATE_FROM = DEFAULT_DATE_TO.slice(0,4) + '-01-01';
   const MAX_STORED_LOG = 60;
@@ -1494,15 +1752,6 @@ function initializeDateManager(root, context) {
   });
   let state;
   let initial = GM_getValue(STORAGE, null);
-  if (!initial && SITE === 'smmmaster.net') {
-    try {
-      const legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE) || 'null');
-      if (legacy && Array.isArray(legacy.ids)) {
-        initial = { ...legacy, status:'paused', phase: legacy.phase === 'saving' ? 'saving' : 'search' };
-        GM_setValue(STORAGE, initial);
-      }
-    } catch (e) { console.warn('[SMM dates] Migration skipped:',e); }
-  }
   state = { ...emptyState(), ...(initial && typeof initial === 'object' ? initial : {}) };
   if (!initial) GM_setValue(STORAGE, state);
   if (!Array.isArray(state.ids)) state.ids = [];
@@ -1589,130 +1838,82 @@ function initializeDateManager(root, context) {
   }
 
   const style = document.createElement('style');
+  // Редактор дат использует общие стили панели (.stats, .progress, .tabs, .view и т.д.).
   style.textContent = `
-  #smm-date-tool, #smm-date-tool *{box-sizing:border-box}
-  #smm-date-tool{--bg:#10192b;--panel:#18243a;--line:#30415b;--txt:#edf4ff;--muted:#9fb0cb;--blue:#4e9dff;--green:#60d6a9;--red:#ff7b83;--yellow:#ffc869;position:fixed;z-index:2147483600;top:78px;right:22px;width:420px;min-width:340px;min-height:115px;max-width:96vw;max-height:92vh;resize:both;overflow:hidden;border:1px solid #47617c;border-radius:16px;background:var(--bg);box-shadow:0 16px 45px #0a152bc4;color:var(--txt);font:13px/1.45 system-ui,-apple-system,'Segoe UI',Arial,sans-serif;direction:ltr}
-  #smm-date-tool .head{padding:13px 15px;background:linear-gradient(110deg,#263c5e,#16253e);border-bottom:1px solid #34506e;display:flex;align-items:center;gap:11px;cursor:move;user-select:none;touch-action:none}
-  #smm-date-tool .badge{height:32px;width:32px;border-radius:10px;display:grid;place-items:center;background:#3476e244;color:white;font-size:19px}
-  #smm-date-tool .head strong{font-size:14px;color:#fff;display:block}
-  #smm-date-tool .head small{color:#b3c6e5;display:block;font-size:11px}
-  #smm-date-tool .head .spacer{flex:1}
-  #smm-date-tool button{font:inherit;color:var(--txt);cursor:pointer;border:1px solid #3e5575;background:#243653;border-radius:9px;padding:8px 10px;transition:filter .12s}
-  #smm-date-tool button:hover{filter:brightness(1.22)}
-  #smm-date-tool button:disabled{opacity:.4;cursor:not-allowed}
-  #smm-date-tool .iconbtn{padding:4px 8px;font-size:17px;background:#253c59}
-  #smm-date-tool .main{padding:14px;overflow:auto;max-height:calc(92vh - 61px);height:calc(100% - 59px);min-height:240px}
-  #smm-date-tool.collapsed{height:59px!important;min-height:59px!important;resize:none}
-  #smm-date-tool.collapsed .main{display:none}
-  #smm-date-tool label.caption{display:block;color:#aabdda;font-size:11px;text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin:12px 0 6px}
-  #smm-date-tool textarea,#smm-date-tool input[type=number],#smm-date-tool input[type=date],#smm-date-tool select{width:100%;background:#121d30;border:1px solid #3a506e;border-radius:9px;color:white;padding:9px;font:inherit}
-  #smm-date-tool textarea{height:65px;min-height:50px;resize:vertical}
-  #smm-date-tool input[type=date]{min-width:0;color-scheme:dark}
-  #smm-date-tool .date-range{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
-  #smm-date-tool .date-range label{display:block;color:var(--muted);font-size:11px}
-  #smm-date-tool input[type=file]{position:absolute;left:-10000px;width:1px;height:1px}
-  #smm-date-tool .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
-  #smm-date-tool .row>*{flex:1 1 auto}
-  #smm-date-tool .primary{background:#3479eb;border-color:#3479eb;color:#fff;font-weight:700}
-  #smm-date-tool .green{background:#167454;border-color:#26896a;color:#fff}
-  #smm-date-tool .warn{background:#694524;border-color:#947046;color:#ffe9c7}
-  #smm-date-tool .danger{background:#4b2936;border-color:#754353;color:#ffbec8}
-  #smm-date-tool .mini{font-size:11px;padding:5px 8px}
-  #smm-date-tool .sub{color:var(--muted);font-size:11px;margin-top:6px}
-  #smm-date-tool .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:11px 0}
-  #smm-date-tool .stat{background:#19283f;border:1px solid #2f415a;border-radius:10px;padding:8px 3px;text-align:center}
-  #smm-date-tool .stat strong{display:block;font-size:17px;font-variant-numeric:tabular-nums}
-  #smm-date-tool .stat span{font-size:10px;color:var(--muted)}
-  #smm-date-tool .bar{height:8px;background:#0b1322;border-radius:9px;overflow:hidden;border:1px solid #2c3a54}
-  #smm-date-tool .fill{height:100%;background:linear-gradient(90deg,#2c75e9,#68bcf8);width:0%;transition:width .2s}
-  #smm-date-tool .pills{display:flex;gap:6px;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted)}
-  #smm-date-tool .state{border-radius:8px;padding:8px 10px;border:1px solid #304463;background:#14243b;color:#d6e6ff;min-height:35px;margin:10px 0;overflow-wrap:anywhere}
-  #smm-date-tool .options{display:flex;align-items:center;gap:8px;font-size:12px;color:#b5c6df}
-  #smm-date-tool input[type=checkbox]{accent-color:#62b0ff}
-  #smm-date-tool .log{margin-top:6px;height:145px;overflow:auto;padding:8px;border-radius:9px;background:#090f1b;border:1px solid #2a3c54;font-size:11px;line-height:1.6}
-  #smm-date-tool .log div{border-bottom:1px dotted #203248;padding:3px 0;overflow-wrap:anywhere}
-  #smm-date-tool .log .error{color:#ff9b99}
-  #smm-date-tool .log .ok{color:#89e0ba}
-  #smm-date-tool .log .info{color:#b4c8e2}
-  #smm-date-tool hr{border:0;border-top:1px solid #2f425b;margin:13px 0}
-  #smm-date-tool details{border:1px solid #2c3f58;border-radius:9px;padding:8px;margin:10px 0}
-  #smm-date-tool summary{cursor:pointer;color:#c2d2eb}
-  #smm-date-tool{position:static;inset:auto;width:100%;min-width:0;min-height:0;max-width:none;max-height:none;height:100%;resize:none;border:0;border-radius:0;box-shadow:none;background:#fff;color:#1f314c;font:13px/1.5 system-ui,sans-serif}
-  #smm-date-tool .head{display:none}
-  #smm-date-tool .main{height:100%;min-height:0;max-height:none;padding:0 15px 15px;overflow:auto}
-  #smm-date-tool .date-nav{padding:0;margin:0 0 10px;border-bottom:1px solid #e5eafa}
-  #smm-date-tool .date-nav button{background:none;border:0;border-bottom:2px solid transparent;color:#53687f;padding:10px}
-  #smm-date-tool .date-nav button.active{border-bottom-color:#346cdf;color:#245fc6}
-  #smm-date-tool .stat{background:#f7f9fd;border-color:#dde5f1}
-  #smm-date-tool .stat strong{color:#1e3b66}
-  #smm-date-tool .stat span,#smm-date-tool .pills,#smm-date-tool .sub,#smm-date-tool label.caption{color:#657a93}
-  #smm-date-tool button{background:#fff;color:#304563;border-color:#d3deeb}
-  #smm-date-tool button.primary{background:#346cdf;color:#fff;border-color:#346cdf}
-  #smm-date-tool button.green{background:#16835a;color:#fff}
-  #smm-date-tool button.danger{background:#fff1ef;color:#9a3c33}
-  #smm-date-tool button.warn{background:#fff4e3;color:#7e5321}
-  #smm-date-tool textarea,#smm-date-tool input[type=number],#smm-date-tool input[type=date],#smm-date-tool select{background:#fff;border-color:#d4deec;color:#243951;color-scheme:light}
-  #smm-date-tool .state{color:#344f6e;background:#f5f8fe;border-color:#d5e1f1}
-  #smm-date-tool .log{background:#f5f8fe;border-color:#d5e1f1}
-  #smm-date-tool .log .info{color:#526b88} #smm-date-tool .log .ok{color:#147d50} #smm-date-tool .log .error{color:#a63e30}
-  #smm-date-tool .options{color:#4c6380} #smm-date-tool summary{color:#3b6097}
-  #smm-date-processed{padding:8px 0;overflow-x:auto} #smm-date-processed table{width:100%}
-  #smm-date-help{padding:8px 0;color:#475d76;line-height:1.7} #smm-date-help li{margin:7px 0}
+  #smm-date-tool{display:flex;flex-direction:column;flex:1;min-height:0}
+  #smm-date-tool .dview{padding:12px 15px;flex:1;min-height:0;overflow:auto}
+  #smm-date-tool .step{border:1px solid #e3e9f2;border-radius:12px;padding:12px 14px;margin-bottom:12px;background:#fff}
+  #smm-date-tool .step h4{margin:0 0 8px;font-size:13px;color:#22395a;display:flex;gap:8px;align-items:center}
+  #smm-date-tool .num{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#346cdf;color:#fff;font-size:11px;flex:none}
+  #smm-date-tool .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #smm-date-tool textarea{width:100%;height:70px;border:1px solid #dce3ed;border-radius:8px;padding:8px;font:inherit;resize:vertical}
+  #smm-date-tool select{width:100%}
+  #smm-date-tool .date-range{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  #smm-date-tool .date-range label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:#657a93}
+  #smm-date-tool .step details{margin-top:8px}#smm-date-tool .step summary{cursor:pointer;color:#2e62d7;font-size:12px}
+  #smm-date-tool .dlog{height:150px;overflow:auto;padding:8px;border-radius:9px;background:#f5f8fe;border:1px solid #d5e1f1;font-size:11px;line-height:1.6}
+  #smm-date-tool .dlog div{border-bottom:1px dotted #dbe4f0;padding:2px 0;overflow-wrap:anywhere}
+  #smm-date-tool .dlog .info{color:#526b88}#smm-date-tool .dlog .ok{color:#147d50}#smm-date-tool .dlog .error{color:#a63e30}
+  #smm-date-tool .pct{display:flex;justify-content:space-between;font-size:11px;color:#657a93;padding:4px 15px 0}
+  #smm-date-tool .current{white-space:pre-line}
+  #smm-date-tool table{font-size:12px}
   `;
   root.append(style);
 
   const panel = document.createElement('section');
   panel.id = 'smm-date-tool';
   panel.innerHTML = `
-    <div class="head" id="smm-grip">
-      <div class="badge">◷</div>
-      <div><strong>Редактор дат товаров</strong><small>${SITE} · Quick Edit · v1.2.0</small></div>
-      <div class="spacer"></div><button class="iconbtn" id="smm-collapse" title="Свернуть/развернуть" type="button">−</button>
-    </div>
-    <div class="main">
-      <nav class="tabs date-nav"><button data-dtab="work" class="active">Редактор дат</button><button data-dtab="processed">Обработанные</button><button data-dtab="help">Как работать</button></nav>
-      <div id="smm-date-work">
-      <div class="row"><button id="smm-import" type="button" class="primary">⬆ Загрузить Excel / CSV / TXT</button><input id="smm-file" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" /></div>
-      <div id="smm-file-info" class="sub">Данные сохраняются в этом браузере между перезагрузками.</div>
-      <div id="smm-column-wrap" style="display:none"><label class="caption">Столбец с ID</label><select id="smm-column"></select><button id="smm-accept-column" class="mini green" type="button" style="margin-top:7px">Применить этот столбец</button></div>
-      <details><summary>Или вставить ID текстом</summary><textarea id="smm-paste" placeholder="285067\n204665\n278600"></textarea><button id="smm-add-pasted" class="mini" type="button">Загрузить ID из поля</button></details>
-      <div class="stats"><div class="stat"><strong id="smm-total">0</strong><span>Всего ID</span></div><div class="stat"><strong id="smm-ok">0</strong><span>Готово</span></div><div class="stat"><strong id="smm-missing">0</strong><span>Не найдены</span></div><div class="stat"><strong id="smm-error">0</strong><span>Ошибки</span></div></div>
-      <div class="pills"><span id="smm-progress-label">0 / 0</span><span id="smm-progress-pct">0%</span></div><div class="bar"><div class="fill" id="smm-fill"></div></div>
-      <div class="state" id="smm-state">Загрузите ID для начала</div>
-      <label class="caption">Диапазон случайных дат (включительно)</label>
-      <div class="date-range"><label>От<input id="smm-date-from" type="date" /></label><label>До<input id="smm-date-to" type="date" /></label></div>
-      <div id="smm-date-range-info" class="sub"></div>
-      <div class="options"><label style="display:flex;align-items:center;gap:5px"><input type="checkbox" id="smm-dry" /> Проверка поиска без изменения дат</label></div>
-      <div class="row" style="margin-top:10px"><button id="smm-test" class="warn" type="button">Тест: 3 ID</button><button id="smm-start" class="primary" type="button">▶ Старт / продолжить</button><button id="smm-pause" type="button">Ⅱ Пауза</button></div>
-      <div class="row" style="margin-top:7px"><button id="smm-report" type="button" class="green">↓ Отчет XLSX</button><button id="smm-missing-csv" type="button">↓ Нет ID (CSV)</button><button id="smm-reset" type="button" class="danger">↺ Сброс</button></div>
-      <label class="caption">История операций</label><div class="log" id="smm-log" aria-live="polite"></div>
-      <div class="options" style="margin-top:9px"><label>Пауза между ID (мс) <input id="smm-delay" type="number" min="200" max="15000" step="50" style="width:100px" /></label></div>
-      <div class="options"><label><input id="smm-fast" type="checkbox" /> Ускоренный поиск (включать после теста 3 ID; есть резервный режим)</label></div>
-      <div class="options"><label>Параллельных запросов поиска (1–5) <input id="smm-prefetch" type="number" min="1" max="5" step="1" style="width:70px" /></label></div>
-      <div class="sub">Случайная дата внутри диапазона; 00:00 исключено. При 5 последовательных отсутствующих ID — автопауза. Отключите старую отдельную версию редактора дат.</div>
+      <div class="stats"><div class="stat"><b id="smm-total">0</b><small>Всего ID</small></div><div class="stat success"><b id="smm-ok">0</b><small>Готово</small></div><div class="stat"><b id="smm-missing">0</b><small>Не найдены</small></div><div class="stat bad"><b id="smm-error">0</b><small>Ошибки</small></div></div>
+      <div class="progress"><i id="smm-fill"></i></div><div class="pct"><span id="smm-progress-label">0 / 0</span><span id="smm-progress-pct">0%</span></div>
+      <div class="current" id="smm-state">Загрузите ID для начала</div>
+      <div class="actions"><button id="smm-test" type="button" title="Обработать только первые 3 ID и остановиться">Пробный запуск (3 ID)</button><button id="smm-start" class="primary" type="button">▶ Начать / продолжить</button><button id="smm-pause" type="button">Ⅱ Пауза</button><button id="smm-report" type="button">↓ Отчёт XLSX</button>
+        <details class="more"><summary>Ещё ▾</summary><div class="menu"><button id="smm-missing-csv" type="button">↓ Ненайденные ID (CSV)</button><button id="smm-reset" type="button" class="danger">↺ Очистить список и историю</button></div></details></div>
+      <nav class="tabs date-nav"><button data-dtab="work" class="active">Подготовка</button><button data-dtab="processed">Обработанные</button><button data-dtab="log">Журнал</button><button data-dtab="settings">Настройки</button><button data-dtab="help">Как работать</button></nav>
+      <div id="smm-date-work" class="dview">
+        <div class="step"><h4><span class="num">1</span>Список товаров (ID)</h4>
+          <div class="row"><button id="smm-import" type="button" class="primary">⬆ Выбрать Excel / CSV / TXT</button><input id="smm-file" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" hidden></div>
+          <div id="smm-file-info" class="hint">Нужен один столбец с ID товаров WooCommerce. Скрипт сам предложит подходящий столбец.</div>
+          <div id="smm-column-wrap" style="display:none"><label class="hint">Столбец с ID</label><select id="smm-column"></select><div class="row" style="margin-top:7px"><button id="smm-accept-column" class="primary" type="button">Использовать этот столбец</button></div></div>
+          <details><summary>Или вставить ID текстом</summary><textarea id="smm-paste" placeholder="285067\n204665\n278600"></textarea><button id="smm-add-pasted" type="button">Загрузить ID из поля</button></details>
+        </div>
+        <div class="step"><h4><span class="num">2</span>Диапазон дат</h4>
+          <div class="date-range"><label>С какого дня<input id="smm-date-from" type="date"></label><label>По какой день<input id="smm-date-to" type="date"></label></div>
+          <div id="smm-date-range-info" class="hint"></div>
+          <div class="hint">Каждому товару ставится случайная дата и время внутри диапазона (обе даты включены, время 00:00 не используется).</div>
+        </div>
+        <div class="step"><h4><span class="num">3</span>Запуск</h4>
+          <div class="hint">Сначала нажмите <b>«Пробный запуск (3 ID)»</b> и проверьте 3 товара на сайте. Если всё верно — <b>«Начать / продолжить»</b>. Работа идёт в отдельной вкладке, эту панель можно не трогать.</div>
+          <label class="setting"><input type="checkbox" id="smm-dry"><div>Только проверить поиск, даты не менять<small>Безопасная проверка, что все ID находятся на сайте</small></div></label>
+        </div>
       </div>
-      <div id="smm-date-processed" class="hidden"><h3>Обработанные товары</h3><div id="smm-result-table"></div></div>
-      <div id="smm-date-help" class="hidden"><h3>Как работать с редактором дат</h3>
-        <ol><li>Выберите «2. Редактор дат» на нужном сайте.</li>
-        <li>Импортируйте Excel, CSV, TXT с ID товаров или вставьте ID вручную. Выберите колонку при импорте.</li>
-        <li>Задайте диапазон дат: обе границы включены, время 00:00 исключено.</li>
-        <li>Начните с «Тест: 3 ID». Режим «Проверка поиска» не меняет товары.</li>
-        <li>Нажмите «Старт». Задания выполняются в отдельной рабочей вкладке, исходная панель остаётся на месте.</li>
-        <li>Пауза запрещает переход к следующему товару, но не отменяет уже отправленный Update.</li>
-        <li>Выгрузите XLSX-отчёт или CSV ненайденных ID.</li></ol>
-        <p>Изменения выполняются через стандартный WordPress Quick Edit. Ускоренный поиск поддерживает 1–5 параллельных GET-запросов, но сохраняет даты последовательно через Quick Edit. Если этот способ не сработал, используется обычный поиск. При неопределённом ответе Update скрипт останавливается.</p>
+      <div id="smm-date-processed" class="dview hidden"><div id="smm-result-table"></div></div>
+      <div id="smm-date-log" class="dview hidden"><div class="dlog" id="smm-log" aria-live="polite"></div></div>
+      <div id="smm-date-settings" class="dview hidden">
+        <label class="setting"><div>Пауза между товарами (мс)<small>200–15000. Больше — медленнее, но мягче для сервера</small></div><input id="smm-delay" type="number" min="200" max="15000" step="50"></label>
+        <label class="setting"><input id="smm-fast" type="checkbox"><div>Ускоренный поиск<small>Включайте после удачного пробного запуска. Если не сработает — скрипт сам перейдёт на обычный поиск</small></div></label>
+        <label class="setting"><div>Параллельных запросов поиска<small>1–5, работает только с ускоренным поиском. Даты всё равно сохраняются по одной</small></div><input id="smm-prefetch" type="number" min="1" max="5" step="1"></label>
+        <p class="hint">Если 5 ID подряд не найдены, скрипт сам ставит паузу — проверьте, что файл относится к сайту ${SITE}.</p>
       </div>
-    </div>`;
+      <div id="smm-date-help" class="dview help hidden"><h3>Редактор дат — как работать</h3>
+        <ol><li>Войдите в wp-admin сайта <b>${SITE}</b> под администратором.</li>
+        <li><b>Подготовка → шаг 1:</b> загрузите Excel/CSV/TXT с ID товаров или вставьте ID текстом. Если в файле несколько столбцов — выберите столбец с ID.</li>
+        <li><b>Шаг 2:</b> задайте диапазон дат.</li>
+        <li>Нажмите <b>«Пробный запуск (3 ID)»</b>, откройте эти товары и убедитесь, что даты изменились правильно.</li>
+        <li>Нажмите <b>«Начать / продолжить»</b>. Откроется рабочая вкладка — не закрывайте её до конца.</li>
+        <li>В конце скачайте <b>«↓ Отчёт XLSX»</b>. Ненайденные ID — в меню «Ещё».</li></ol>
+        <details><summary>Что важно знать</summary><p>Даты меняются через стандартный «Свойства» (Quick Edit) WordPress, по одному товару. «Пауза» не даёт перейти к следующему товару, но уже отправленное сохранение не отменяет. Если ответ сервера непонятен, скрипт останавливается сам. Редактор дат и редактор курсов нельзя запускать на одном сайте одновременно.</p></details>
+      </div>`;
   root.querySelector('#date-content').append(panel);
 
   // Separate module UI uses the shared manager window.
   const dateTabs = panel.querySelectorAll('[data-dtab]');
   const switchDateTab = (target) => {
-    for (const t of ['work','processed','help']) $('#smm-date-' + t).classList.toggle('hidden',t !== target);
+    for (const t of ['work','processed','log','settings','help']) $('#smm-date-' + t).classList.toggle('hidden',t !== target);
     dateTabs.forEach(b => b.classList.toggle('active',b.dataset.dtab === target));
     if (target === 'processed') draw();
   };
   dateTabs.forEach(b => b.addEventListener('click',() => switchDateTab(b.dataset.dtab)));
+  context.showHelp = () => switchDateTab('help');
   GM_addValueChangeListener(STORAGE, (key, previous, value, remote) => {
     if (!remote || !value || typeof value !== 'object') return;
     state = { ...emptyState(), ...value };
@@ -1774,7 +1975,7 @@ function initializeDateManager(root, context) {
     state = { ...emptyState(), dateFrom, dateTo, delayMs, fastMode, prefetch };
     state.ids = ids;
     state.source = source;
-    state.lastMessage = `Загружено ${ids.length} уникальных ID. Нажмите «Тест: 3 ID» или «Старт».`;
+    state.lastMessage = `Загружено ${ids.length} уникальных ID. Нажмите «Пробный запуск (3 ID)», затем «Начать».`;
     save(); draw();
     log(`Загружен список: ${source}. ID: ${ids.length}`);
   }
@@ -2007,7 +2208,7 @@ function initializeDateManager(root, context) {
       while (state.status === 'running' && state.index < state.ids.length) {
         if (unsafeWindow.__SMM_RANDOM_DATES__ || window.__SMM_RANDOM_DATES__) {
           state.status = 'paused'; save();
-          log('Найден активный старый скрипт редактора дат. Отключите smmmaster_random_dates.user.js в Tampermonkey.', 'error');
+          log('Найден активный старый скрипт редактора дат. Отключите старый отдельный скрипт дат в Tampermonkey.', 'error');
           break;
         }
         const id = state.ids[state.index];
@@ -2049,7 +2250,7 @@ function initializeDateManager(root, context) {
   }
   function start(limit = null) {
     if (unsafeWindow.__SMM_RANDOM_DATES__ || window.__SMM_RANDOM_DATES__) {
-      log('Обнаружен старый отдельный smmmaster_random_dates.user.js. Отключите его в Tampermonkey, чтобы избежать двойной обработки.', 'error');
+      log('Обнаружен старый отдельный скрипт дат. Отключите его в Tampermonkey, чтобы избежать двойной обработки.', 'error');
       return;
     }
     const courseKey = 'bwo.wc.course.product.v1.' + SITE;
@@ -2120,7 +2321,7 @@ function initializeDateManager(root, context) {
     try{xlsx=await ensureXLSX();}
     catch(e){
       log('Не загружена Excel-библиотека. Отчет сохранен в CSV: '+e.message, 'error');
-      exportCsv(reportRows(), 'smmmaster_report.csv'); return;
+      exportCsv(reportRows(), SITE+'-dates-report.csv'); return;
     }
     const wb = xlsx.utils.book_new();
     for (const [sheet, subset] of [
@@ -2132,7 +2333,7 @@ function initializeDateManager(root, context) {
       ws['!cols'] = [{wch:15},{wch:28},{wch:24},{wch:65}];
       xlsx.utils.book_append_sheet(wb, ws, sheet);
     }
-    xlsx.writeFile(wb, 'smmmaster_dates_report.xlsx');
+    xlsx.writeFile(wb, SITE+'-dates-report.xlsx');
     log('Excel-отчёт выгружен.');
   }
 
@@ -2171,7 +2372,7 @@ function initializeDateManager(root, context) {
   $('#smm-report').addEventListener('click', reportExcel);
   $('#smm-missing-csv').addEventListener('click', () => {
     const missing = state.records.filter(r => r.status === 'missing');
-    exportCsv(reportRows(missing), 'smmmaster_not_found_ID.csv');
+    exportCsv(reportRows(missing), SITE+'-dates-not-found.csv');
     log(`Экспортировано ненайденных ID: ${missing.length}`);
   });
   $('#smm-reset').addEventListener('click', () => {
@@ -2213,44 +2414,74 @@ function initializeDateManager(root, context) {
     const host=document.createElement('div');host.id='bwo-woo-course-manager';host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483646';document.documentElement.append(host);
     root=host.attachShadow({mode:'open'});
     root.innerHTML=`<style>${css}:host>section,:host>button{pointer-events:auto}</style>
-      <button class="pill hidden" id="pill">SMM · открыть менеджер</button>
-      <section class="panel" id="panel"><header class="head" id="drag"><div class="logo">W</div><div><b>SMM Course Manager · Курсы и даты</b><small>${esc(SITE)} · v1.7.0</small></div><span class="space"></span><button id="dashboard" title="Открыть отдельную вкладку">↗ Отдельная вкладка</button><button id="full" title="На весь экран">⛶</button><button id="min" title="Свернуть">—</button></header>
-      <nav class="module-nav"><div id="module-buttons" class="module-actions"></div><span class="spacer"></span><span class="hint">${esc(SITE)}</span></nav>
-      <div class="body" id="course-content"><div class="stats"><div class="stat"><b id="total">0</b><small>Всего товаров</small></div><div class="stat success"><b id="done">0</b><small>Готово</small></div><div class="stat"><b id="pending">0</b><small>В очереди / работе</small></div><div class="stat bad"><b id="failed">0</b><small>Ошибки / проверка</small></div></div>
-      <div class="progress"><i id="bar"></i></div><div class="current" id="current">Загрузите Excel с товарами</div>
-      <div class="actions"><button class="primary" id="start">▶ Начать</button><button id="one">Один товар</button><button id="verifyStalled">Проверить зависшие (GET)</button><button id="pause">Ⅱ Пауза</button><button class="danger" id="stop">■ Стоп</button><button class="kill-all" id="stopAll" title="Аварийно запретить новые Update во всех рабочих вкладках этого сайта">■ АВАРИЙНЫЙ СТОП ВСЕХ</button><button id="retry">Повторить ошибки</button><button id="report">↓ Отчёт</button></div>
-      <nav class="tabs"><button data-tab="queue">Очередь</button><button data-tab="processed">Обработанные</button><button data-tab="import" class="active">Импорт Excel</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button><button data-tab="help">Как работать</button></nav>
-      <div class="view hidden" id="queue"><div class="tools"><input type="search" id="search" placeholder="Название, ID или img…"><select id="filter"><option value="all">Все статусы</option><option value="pending">В очереди</option><option value="error">Ошибка</option><option value="skipped">Пропущено</option></select></div><div id="rows"></div></div>
-      <div class="view" id="import"><div class="tools"><button class="danger" id="reset">Очистить очередь и историю</button></div><div class="drop" id="drop"><label for="file">Выбрать Excel-файл</label><input id="file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · .xlsx / .xls / .csv</small><small id="filename">Данные Excel обрабатываются локально</small></div>
-      <div id="mapping" class="hidden"><div class="mapping"><label>ID товара</label><select id="map-id"></select><label>Name</label><select id="map-name"></select><label>Description (HTML)</label><select id="map-description"></select><label>Regular price</label><select id="map-price"></select><label>lessons</label><select id="map-lessons"></select><label>img (14 цифр)</label><select id="map-img"></select><label>Лист</label><select id="sheet"></select></div><p class="hint">Обязательны только ID и колонки для выбранных полей. Например, для «Только цена» достаточно ID и Regular price. Если выбран slug, нужна колонка Name. Настройка находится во вкладке «Настройки → Какие данные обновлять». Неиспользуемые столбцы можно оставить без сопоставления. Цена 3.42 вводится как 3,42; img — 14-значное имя файла, а не attachment ID.</p><button class="primary" id="load">Загрузить в очередь</button></div>
-      <div class="notice">Строки проверяются до запуска. Новая загрузка заменяет текущую очередь; скачайте отчёт, если он нужен. Обрабатываются только товары сайта <b>${esc(SITE)}</b>.</div></div>
-      <div class="view hidden" id="log"><div class="tools"><button id="downloadLog">↓ Скачать журнал</button><span class="hint">Последние 2000 событий</span></div><div id="logs"></div></div>
-      <div class="view hidden" id="settings"><h3>Какие данные обновлять</h3>
-        <div class="tools field-presets">
-          <button type="button" data-field-preset="all">Все поля</button>
-          <button type="button" data-field-preset="name">Только название</button>
-          <button type="button" data-field-preset="price">Только цену</button>
-          <button type="button" data-field-preset="description">Только описание</button>
+      <button class="pill hidden" id="pill" title="Открыть панель SMM Course Manager">SMM Manager · открыть</button>
+      <section class="panel" id="panel"><header class="head" id="drag"><div class="logo">S</div><div><b>SMM Course Manager</b><small>${esc(SITE)} · v${esc(SCRIPT_VERSION)}</small></div><span class="space"></span><button id="helpBtn" title="Как пользоваться">? Помощь</button><button id="dashboard" title="Открыть панель в отдельной вкладке">↗</button><button id="full" title="На весь экран">⛶</button><button id="min" title="Свернуть (откроется кнопкой «SMM Manager» внизу справа)">—</button></header>
+      <nav class="module-nav"><div id="module-buttons" class="module-actions"></div></nav>
+      <div class="body" id="course-content"><div class="stats"><div class="stat"><b id="total">0</b><small>Товаров в очереди</small></div><div class="stat success"><b id="done">0</b><small>Готово и проверено</small></div><div class="stat"><b id="pending">0</b><small>Ждут / в работе</small></div><div class="stat bad"><b id="failed">0</b><small>Ошибки / проверить</small></div></div>
+      <div class="progress"><i id="bar"></i></div><div class="current"><i class="dot" id="dot"></i><span id="current">Загрузите Excel с товарами</span></div>
+      <div class="actions"><button id="one" title="Обработать один товар и остановиться — чтобы проверить результат">Пробный запуск (1 товар)</button><button class="primary" id="start">▶ Начать</button><button id="pause">Ⅱ Пауза</button><button class="danger" id="stop">■ Стоп</button><button id="report">↓ Отчёт</button>
+        <details class="more" id="more"><summary>Ещё ▾</summary><div class="menu"><button id="retry">↻ Вернуть ошибки в очередь</button><button id="verifyStalled" title="Для товаров, у которых сохранение было отправлено, но не подтверждено">Проверить зависшие (без Update)</button><button id="downloadLog">↓ Скачать журнал</button><button id="backup">↓ Резервная копия JSON</button></div></details>
+        <button class="kill-all hidden" id="stopAll" title="Немедленно запретить новые сохранения во всех рабочих вкладках этого сайта">■ АВАРИЙНЫЙ СТОП ВСЕХ</button></div>
+      <nav class="tabs"><button data-tab="import" class="active">1. Импорт Excel</button><button data-tab="queue">2. Очередь</button><button data-tab="processed">Обработанные</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button><button data-tab="help">Как работать</button></nav>
+      <div class="view hidden" id="queue"><div id="preflight" class="hidden"></div><div class="tools"><input type="search" id="search" placeholder="Название, ID или img…"><select id="filter"><option value="all">Все статусы</option><option value="pending">В очереди</option><option value="errors">Ошибки и «Проверить»</option><option value="skipped">Пропущено</option></select></div><div id="rows"></div></div>
+      <div class="view" id="import">
+        <div class="step"><h4><span class="num">1</span>Подготовьте файл<span class="space"></span><button id="template" class="soft">↓ Шаблон Excel</button></h4>
+          <p class="hint">Одна строка — один товар. Колонки: <b>ID</b>, <b>Name</b>, <b>Description</b>, <b>Regular price</b>, <b>lessons</b>, <b>img</b>. Нужны только ID и колонки тех полей, которые вы меняете (шаг 2).</p>
+          <div class="drop" id="drop"><label for="file">Выбрать Excel-файл</label><input id="file" type="file" accept=".xlsx,.xls,.csv" hidden><small>или перетащите его сюда · .xlsx / .xls / .csv</small><small id="filename">Файл читается только в вашем браузере и никуда не отправляется</small></div>
         </div>
-        <p class="hint">По умолчанию обновляются все данные. Снимите «Обновить всё», чтобы выбрать только нужные поля. Неотмеченные поля не заполняются, их визуальные редакторы и медиатека не открываются. Настройки действуют для новых запусков и сохраняются отдельно для каждого сайта.</p>
-        <div class="field-picker">
-          <label class="all-fields"><input type="checkbox" id="fieldAll" checked> Обновить всё</label>
-          <label><input type="checkbox" id="field-name" checked> Название товара</label>
-          <label><input type="checkbox" id="field-slug" checked> URL / slug</label>
-          <label><input type="checkbox" id="field-description" checked> Описание (HTML)</label>
-          <label><input type="checkbox" id="field-price" checked> Regular price</label>
-          <label><input type="checkbox" id="field-lessons" checked> Количество уроков (ACF)</label>
-          <label><input type="checkbox" id="field-img" checked> Обложка товара</label>
-          <label><input type="checkbox" id="field-downloadable" checked> Снять Downloadable</label>
-        </div><p class="hint" id="selectedFieldsSummary">Режим: обновить все поля</p>
-        <label class="setting"><div>Параллельных потоков<small>От 1 до 5 рабочих вкладок. Каждая вкладка обрабатывает много курсов по очереди — новые вкладки не создаются для каждого товара.</small></div><input id="workers" type="number" min="1" max="5" step="1" value="1"></label><label class="setting"><div>Пауза между товарами<small>В секундах после проверки результата</small></div><input id="delay" type="number" min="1" max="60" value="3"></label><label class="setting"><input id="stopOnError" type="checkbox" checked><div>Останавливаться при ошибке<small>Рекомендуется: ошибка может оставить несохранённые изменения в редакторе</small></div></label><div class="setting"><div>Перемешивание Excel<small>Однократно при каждом импорте; исходные номера строк сохраняются</small></div><span class="tag done">Всегда</span></div><div class="setting"><div>Downloadable<small>Флажок снимается у каждого товара</small></div><span class="tag done">Всегда</span></div><button id="backup">↓ Резервная копия JSON</button></div>
-      <div class="view help hidden" id="help"><h3>1. Подготовьте Excel</h3><p>Первая строка: <b>ID, Name, Description, Regular price, lessons, img</b>. ID — существующий post ID товара. Description — HTML, как в редакторе WordPress. Regular price может быть с € или запятой. lessons — целое положительное число. img — 14-значное имя уже загруженной фотографии в Media Library (не внутренний attachment ID).</p>
-      <h3>2. Выберите поля и импортируйте</h3><ol><li>В «Настройки → Какие данные обновлять» выберите «Все поля», «Только название», «Только цену», «Только описание» либо отметьте произвольные поля. Название и slug выбираются отдельно: изменение только Name не переписывает URL. По умолчанию — все поля.</li><li>Войдите в <b>${esc(SITE)}</b> как администратор.</li><li>Откройте «Импорт Excel», выберите файл, лист и шесть колонок.</li><li>Для выбранных полей нужны только соответствующие столбцы Excel плюс ID. Например, для «Только цену» достаточно двух столбцов ID и Regular price. Сопоставьте нужные колонки и нажмите «Загрузить в очередь». Номера исходных строк сохраняются в отчёте.</li><li>Нажмите «Один товар» и проверьте сохранённые поля на сайте; после этого нажмите «Начать» для остальных.</li></ol>
-      <h3>3. Как работают потоки</h3><p>На вкладке «Настройки» выберите 1–5 потоков. Ровно столько же рабочих вкладок открывается при старте. Каждая вкладка получает свою непересекающуюся часть очереди. После сохранения и проверки товара следующий открывается через <code>location.replace()</code> В ТОЙ ЖЕ вкладке; дополнительные вкладки для каждого товара не создаются. Например, 400 товаров в 5 потоков — пять вкладок примерно по 80 товаров. При переходе сохраняются служебные параметры номера потока и запуска. Не закрывайте вкладки до завершения или аварийной остановки.</p>
-      <h3>4. Что делает скрипт</h3><p>Открывает <code>/wp-admin/post.php?post=ID&amp;action=edit</code>. Заполняет Name и slug, переключает Description в Text, вставляет HTML и возвращается в Visual. Меняет Regular price и ACF lessons, снимает Downloadable, меняет обложку через Media Library. После проверки отправляет один POST WordPress, затем отдельным GET сверяет сохранённые поля, не перезагружая редактор для проверки. Только при совпадении всех данных переходит к следующему товару в той же вкладке.</p>
-      <h3>5. Пауза, ошибки и безопасность</h3><p><b>«АВАРИЙНЫЙ СТОП ВСЕХ»</b> доступен даже при зависании потоков. Он записывает общий запрет на новые действия в Tampermonkey, останавливает все рабочие вкладки и сохраняет очередь. Отправленный HTTP POST невозможно отменить — после остановки проверьте такие товары через GET. Кнопка также доступна слева внизу каждой рабочей вкладки и в меню Tampermonkey. Повторный запуск — только вручную, после прекращения активности вкладок.</p><p>Не редактируйте страницу вручную во время работы. Пауза останавливает новые действия, но не отменяет отправленный Update. После сохранения статус «Выполнено» ставится только после сверки на новой странице. Если данные не совпали — «Проверить», повторный Update автоматически не выполняется. Для такого товара доступна проверка без Update через «⋯».</p><p>Если произошла ошибка, исправьте причину, затем «Повторить ошибки». Неверные строки Excel исправляются только повторным импортом. Скачивайте отчёт и журнал. Очереди и настройки независимы для каждого сайта: <b>smmmaster.net, hottestcourse.com, learnmarket.net, profcourse.com, bestsocials.online</b>.</p>
-      <h3>Ограничения</h3><p>При выборочном обновлении WordPress всё равно отправляет стандартную форму товара, но скрипт изменяет только выбранные поля. Поля, которые не выбраны, не заполняются и не проверяются на новое значение; при редактировании только Name дополнительно сверяется прежний slug. Сохранение конкретного сайта выполняется в 1–5 рабочих вкладках по выбранным полям.</p><p>Скрипт рассчитан на Classic WordPress / WooCommerce и указанные элементы ACF. В отдельных темах или версиях админки разметка может отличаться. При отсутствии нужных полей скрипт останавливается до Update.</p></div>
-      <footer class="foot"><span id="updated">Очередь хранится локально</span><button id="prev">←</button><span id="pages" style="flex:none">1 / 1</span><button id="next">→</button></footer></div><div class="body hidden" id="date-content"></div></section>`;
+        <div class="step"><h4><span class="num">2</span>Что обновлять</h4>
+          <div class="tools field-presets"><button type="button" data-field-preset="all">Все поля</button><button type="button" data-field-preset="name">Только название</button><button type="button" data-field-preset="price">Только цену</button><button type="button" data-field-preset="description">Только описание</button></div>
+          <div class="field-picker">
+            <label class="all-fields"><input type="checkbox" id="fieldAll" checked> Обновить всё</label>
+            <label title="Колонка Name"><input type="checkbox" id="field-name" checked> Название товара</label>
+            <label title="Создаётся из колонки Name транслитерацией"><input type="checkbox" id="field-slug" checked> URL / slug (из Name)</label>
+            <label title="Колонка Description, HTML"><input type="checkbox" id="field-description" checked> Описание (HTML)</label>
+            <label title="Колонка Regular price"><input type="checkbox" id="field-price" checked> Обычная цена</label>
+            <label title="Колонка lessons, поле ACF"><input type="checkbox" id="field-lessons" checked> Количество уроков</label>
+            <label title="Колонка img"><input type="checkbox" id="field-img" checked> Обложка товара</label>
+            <label title="Колонка не нужна"><input type="checkbox" id="field-downloadable" checked> Снять галочку Downloadable</label>
+          </div><p class="hint" id="selectedFieldsSummary">Режим: обновить все поля</p>
+        </div>
+        <div class="step"><h4><span class="num">3</span>Сопоставьте колонки</h4>
+          <p class="hint" id="mappingEmpty">Сначала выберите файл в шаге 1 — колонки с названиями из шаблона подставятся сами.</p>
+          <div id="mapping" class="hidden"><div class="mapping">
+            <div class="maprow" data-map="sheet"><label>Лист Excel</label><select id="sheet"></select></div>
+            <div class="maprow" data-map="id"><label>ID товара</label><select id="map-id"></select><small>Число из адреса редактирования товара: post.php?post=<b>12345</b></small></div>
+            <div class="maprow" data-map="name"><label>Name</label><select id="map-name"></select><small>Новое название товара (из него же делается slug)</small></div>
+            <div class="maprow" data-map="description"><label>Description</label><select id="map-description"></select><small>HTML-описание, как во вкладке «Текст» редактора WordPress</small></div>
+            <div class="maprow" data-map="price"><label>Regular price</label><select id="map-price"></select><small>Например 49,90 или 49.90 €. Не больше 2 знаков после запятой</small></div>
+            <div class="maprow" data-map="lessons"><label>lessons</label><select id="map-lessons"></select><small>Целое число уроков, например 12</small></div>
+            <div class="maprow" data-map="img"><label>img</label><select id="map-img"></select><small>14 цифр — имя файла картинки в Медиафайлах (20240115123045.jpg → 20240115123045). Картинка уже должна быть загружена</small></div>
+          </div></div>
+        </div>
+        <div class="step"><h4><span class="num">4</span>Загрузите и проверьте</h4>
+          <label class="setting"><input type="checkbox" id="preflightOn" checked><div>Проверить на сайте перед стартом<small>Скрипт откроет каждый товар только для чтения, убедится, что он существует и картинки есть в медиатеке, и покажет «было → станет». Ничего не сохраняет</small></div></label>
+          <div class="tools"><button class="primary" id="load" disabled>Загрузить в очередь</button><span class="space"></span><button class="danger" id="reset">Очистить очередь и историю</button></div>
+          <p class="hint">Новая загрузка заменяет текущую очередь — если нужен отчёт по прошлой, сначала скачайте его. Обрабатываются только товары сайта <b>${esc(SITE)}</b>.</p>
+        </div>
+      </div>
+      <div class="view hidden" id="log"><div class="tools"><span class="hint">Последние 2000 событий. Скачать — меню «Ещё».</span></div><div id="logs"></div></div>
+      <div class="view hidden" id="settings"><h3>Скорость и поведение</h3>
+        <label class="setting"><div>Параллельных потоков<small>1–5 рабочих вкладок. Каждая обрабатывает свою часть очереди по очереди. Начните с 1–2</small></div><input id="workers" type="number" min="1" max="5" step="1" value="1"></label>
+        <label class="setting"><div>Пауза между товарами<small>В секундах, после проверки сохранения</small></div><input id="delay" type="number" min="1" max="60" value="3"></label>
+        <label class="setting"><input id="stopOnError" type="checkbox" checked><div>Останавливаться при ошибке<small>Рекомендуется: все потоки встанут, и вы спокойно разберётесь</small></div></label>
+        <label class="setting"><input id="shuffle" type="checkbox" checked><div>Перемешивать строки при импорте<small>Товары обрабатываются в случайном порядке. Номера строк Excel сохраняются в отчёте</small></div></label>
+        <p class="hint">Настройки хранятся отдельно для каждого сайта. Какие поля обновлять — в «Импорт Excel → шаг 2».</p></div>
+      <div class="view help hidden" id="help"></div>
+      <footer class="foot"><span id="updated">Очередь хранится локально</span><button id="prev">←</button><span id="pages" style="flex:none">1 / 1</span><button id="next">→</button></footer></div>
+      <div class="body hidden" id="date-content"></div>
+      <div class="body hidden" id="sites-content"><div class="view" id="sites"></div></div>
+      <div class="welcome hidden" id="welcome"><div class="card">
+        <h2>Добро пожаловать в SMM Course Manager</h2>
+        <p>Скрипт массово меняет товары WooCommerce по таблице Excel: название, адрес (slug), описание, цену, количество уроков и обложку. Отдельный раздел <b>«Редактор дат»</b> ставит товарам случайные даты публикации.</p>
+        <ol class="steps3">
+          <li><b>Скачайте шаблон Excel</b> и заполните его: одна строка — один товар.</li>
+          <li><b>Загрузите файл</b> во вкладке «1. Импорт Excel». Скрипт проверит товары и картинки на сайте и покажет «было → станет» — до любых изменений.</li>
+          <li>Нажмите <b>«Пробный запуск (1 товар)»</b>, откройте товар и проверьте. Всё хорошо — нажмите <b>«▶ Начать»</b>.</li>
+        </ol>
+        <div class="tools"><button id="welcomeTemplate">↓ Скачать шаблон Excel</button><button id="welcomeHelp">Подробная инструкция</button><span class="space"></span><button class="primary" id="welcomeOk">Понятно, начать</button></div>
+        <p class="hint">Панель сворачивается кнопкой «—». Открыть снова — кнопка «SMM Manager» внизу справа или меню Tampermonkey. Сейчас скрипт включён на сайте <b>${esc(SITE)}</b>; другие сайты — в разделе «Сайты».</p>
+      </div></div></section>`;
     panel=$('panel');
     const on=(id,ev,fn)=>$(id).addEventListener(ev,fn);
     on('start','click',()=>launchCourse(false));on('one','click',()=>launchCourse(true));
@@ -2298,18 +2529,44 @@ function initializeDateManager(root, context) {
         fields[key]=e.target.checked;
         setUpdateFields(fields);
       });
-    on('min','click',()=>{panel.classList.add('hidden');$('pill').classList.remove('hidden');});
+    // Панель: по умолчанию свёрнута в кнопку; при первом запуске открыта с приветствием.
+    // Состояние (открыта/свёрнута) запоминается для всех сайтов.
+    const ui=()=>({...(GM_getValue(UI_KEY,null)||{})});
+    const setUI=patch=>GM_setValue(UI_KEY,{...ui(),...patch});
+    const hidePanel=()=>{panel.classList.add('hidden');$('pill').classList.remove('hidden');};
     const show=()=>{panel.classList.remove('hidden');$('pill').classList.add('hidden');};
-    on('pill','click',show);
+    on('min','click',()=>{hidePanel();if(!IS_DASHBOARD&&!isWorkerPage())setUI({open:false});});
+    on('pill','click',()=>{show();if(!isWorkerPage())setUI({open:true});});
     on('dashboard','click',openDashboard);
+    $('help').innerHTML=helpHTML();
+    on('helpBtn','click',()=>{show();if(currentModule()==='dates')dateCtx.showHelp?.();else{selectModule('courses');switchTab('help');}});
+    const showWelcome=()=>{show();$('welcome').classList.remove('hidden');};
+    const closeWelcome=()=>{$('welcome').classList.add('hidden');setUI({welcomed:true,open:true});};
+    on('welcomeOk','click',()=>{closeWelcome();selectModule('courses');switchTab('import');});
+    on('welcomeHelp','click',()=>{closeWelcome();selectModule('courses');switchTab('help');});
+    on('welcomeTemplate','click',()=>downloadTemplate());
+    on('template','click',()=>downloadTemplate());
+    $('help').addEventListener('click',e=>{
+      if(e.target.closest('#helpWelcome'))showWelcome();
+      if(e.target.closest('#helpTemplate'))downloadTemplate();
+    });
+    on('shuffle','change',e=>{if(!editable())return;state.settings.shuffle=e.target.checked;persist();render();});
+    on('preflightOn','change',e=>{setUI({preflight:e.target.checked});});
+    $('preflightOn').checked=ui().preflight!==false;
+    // Меню «Ещё» закрывается после выбора пункта или клика мимо.
+    for(const more of root.querySelectorAll('details.more')){
+      more.addEventListener('click',e=>{if(e.target.closest('.menu button'))more.open=false;});
+    }
+    root.addEventListener('pointerdown',e=>{for(const more of root.querySelectorAll('details.more[open]'))if(!e.composedPath().includes(more))more.open=false;});
     MODULES.forEach((m,i)=>{
       const button=document.createElement('button');
-      button.type='button';button.dataset.module=m.id;button.textContent=(i+1)+'. '+m.title;
+      button.type='button';button.dataset.module=m.id;button.textContent=m.title;
       $('module-buttons').append(button);
       button.addEventListener('click',()=>selectModule(m.id));
-      GM_registerMenuCommand((i+1)+'. '+m.title,()=>{show();selectModule(m.id);});
+      GM_registerMenuCommand('Открыть: '+m.title,()=>{show();selectModule(m.id);if(!isWorkerPage())setUI({open:true});});
     });
     GM_registerMenuCommand('Открыть менеджер в отдельной вкладке',openDashboard);
+    GM_registerMenuCommand('Показать приветствие и инструкцию',showWelcome);
     on('full','click',()=>{maximized=!maximized;panel.classList.toggle('full',maximized);panel.style.top='';panel.style.left='';panel.style.right='';panel.style.bottom='';});
     let drag=null;
     on('drag','pointerdown',e=>{if(e.target.closest('button')||maximized)return;const rect=panel.getBoundingClientRect();drag={x:e.clientX-rect.left,y:e.clientY-rect.top};e.currentTarget.setPointerCapture(e.pointerId);});
@@ -2321,10 +2578,14 @@ function initializeDateManager(root, context) {
       document.documentElement.style.overflow='hidden';
       $('dashboard').textContent='Панель открыта отдельно';
       $('dashboard').disabled=true;
-    } else if(IS_COURSE_WORKER || SMM_PARAMS.get('smm_manager')==='date-worker') {
+    } else if(isWorkerPage()) {
       // Workers use the compact launcher while editing, but retain a visible way to show the full panel.
-      panel.classList.add('hidden');$('pill').classList.remove('hidden');
-      $('pill').textContent='SMM Manager · Открыть панель';
+      hidePanel();
+      $('pill').textContent='SMM Manager · рабочая вкладка';
+    } else if(!ui().welcomed) {
+      showWelcome();
+    } else if(!ui().open) {
+      hidePanel();
     }
     selectModule(GM_getValue(MODE_KEY,'courses'));
     render();if(state.rows.length)switchTab('queue');
