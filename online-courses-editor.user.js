@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.3.0
+// @version      1.4.0
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -153,32 +153,40 @@
     return rest('wp/v2/media',{method:'POST',body:file,headers:{'Content-Type':file.type||'application/octet-stream','Content-Disposition':'attachment; filename="'+(/^[\x20-\x7e]+$/.test(file.name)?file.name.replace(/["\\]/g,'_'):encodeURIComponent(file.name))+'"'}});
   }
   async function pool(items,limit,fn){let i=0;const workers=Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const k=i++;await fn(items[k],k);}});await Promise.all(workers);}
+  // Enrollments может работать в нескольких окнах сразу (потоки), поэтому у каждого окна своя метка
+  // в общей карте ENROLL_LOCKS. Курсы и Enrollments по-прежнему не работают одновременно.
+  const ENROLL_LOCKS=LOCK+'.enroll';
+  const enrollLocks=()=>{const m=GM_getValue(ENROLL_LOCKS,{});const now=Date.now(),out={};for(const [k,v] of Object.entries(m&&typeof m==='object'?m:{}))if(v>now)out[k]=v;return out;};
   function occupiedByOther(module){
     const lock=GM_getValue(LOCK,null);
-    return !!((owner&&owner!==module)||(module==='courses'&&Unified.enrollmentBusy)||
-      (module==='enrollments'&&courses?.isBusy())||
+    if(owner&&owner!==module)return true;
+    if(module==='enrollments')return !!(courses?.isBusy()||(lock&&lock.expires>Date.now()&&lock.module!=='enrollments'));
+    return !!((module==='courses'&&Unified.enrollmentBusy)||Object.keys(enrollLocks()).some(k=>k!==tab)||
       (lock&&lock.expires>Date.now()&&(lock.tab!==tab||lock.module!==module)));
+  }
+  function beat(){
+    if(owner==='enrollments'){const m=enrollLocks();m[tab]=Date.now()+25000;GM_setValue(ENROLL_LOCKS,m);return;}
+    const lock=GM_getValue(LOCK,null);
+    if(owner&&lock?.tab===tab&&lock.module===owner)GM_setValue(LOCK,{tab,module:owner,expires:Date.now()+25000});
   }
   function claim(module){
     if(occupiedByOther(module))throw new Error('Другая очередь уже работает. Остановите её и дождитесь завершения текущего действия.');
     owner=module;
-    GM_setValue(LOCK,{tab,module,expires:Date.now()+25000});
-    if(!heartbeat)heartbeat=setInterval(()=>{
-      const lock=GM_getValue(LOCK,null);
-      if(owner&&lock?.tab===tab&&lock.module===owner)GM_setValue(LOCK,{tab,module:owner,expires:Date.now()+25000});
-    },4000);
+    if(module==='enrollments')beat();else GM_setValue(LOCK,{tab,module,expires:Date.now()+25000});
+    if(!heartbeat)heartbeat=setInterval(beat,4000);
   }
   function check(module){
+    if(module==='enrollments'){if(owner!=='enrollments')throw new Error('Управление операцией потеряно. Продолжите вручную.');beat();return;}
     const lock=GM_getValue(LOCK,null);
     if(lock?.tab!==tab||lock.module!==module||lock.expires<=Date.now())throw new Error('Управление операцией потеряно. Проверьте другую вкладку и продолжите вручную.');
   }
   function release(module){
     if(owner!==module)return;
-    const lock=GM_getValue(LOCK,null);
-    if(lock?.tab===tab&&lock.module===module)GM_setValue(LOCK,null);
+    if(module==='enrollments'){const m=enrollLocks();delete m[tab];GM_setValue(ENROLL_LOCKS,m);}
+    else{const lock=GM_getValue(LOCK,null);if(lock?.tab===tab&&lock.module===module)GM_setValue(LOCK,null);}
     owner=null;clearInterval(heartbeat);heartbeat=null;
   }
-  const Unified={courseSlot:get('courses'),enrollAvailable,rest,restNonce,findMedia,uploadMedia,mediaStem,pool,VERSION,courseRoot:null,enrollmentBusy:false,error,
+  const Unified={courseSlot:get('courses'),enrollAvailable,tab,rest,restNonce,findMedia,uploadMedia,mediaStem,pool,VERSION,courseRoot:null,enrollmentBusy:false,error,
     sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
     enrollRoot:get('enrollments').attachShadow({mode:'open'}),claim,check,release,occupiedByOther,show,
     registerCourses(api){
@@ -1752,20 +1760,22 @@
   };
   const initial = () => ({
     titles: [], fileName: '', index: 0, done: [], status: 'idle', phase: 'idle',
-    test: false, target: 0, selected: 0, log: [], manualReason: '', existing: null
+    test: false, target: 0, selected: 0, log: [], manualReason: '', existing: null, errors: [], thread: null
   });
   // Диапазон студентов на курс и учёт текущего счётчика: хранятся для сайта, а не только во вкладке.
   const RANGE_KEY = 'yc.enroll.range.v1';
   function loadRange() {
     let r = {}; try { r = JSON.parse(localStorage.getItem(RANGE_KEY) || '{}'); } catch {}
     const min = Number.isInteger(r.min) ? r.min : 20, max = Number.isInteger(r.max) ? r.max : 60;
-    return { min, max, useCounter: r.useCounter !== false };
+    return { min, max, useCounter: r.useCounter !== false, continueOnError: r.continueOnError !== false,
+      threads: [1,2,3,4].includes(r.threads) ? r.threads : 1 };
   }
   let range = loadRange();
-  function saveRange(min, max, useCounter) {
+  function saveRange(min, max, useCounter, continueOnError = range.continueOnError, threads = range.threads) {
     min = Math.round(Number(min)); max = Math.round(Number(max));
     if (!Number.isFinite(min) || !Number.isFinite(max) || min < 1 || max > 500 || min > max) throw new Error('Диапазон студентов: от 1 до 500, «от» не больше «до».');
-    range = { min, max, useCounter: !!useCounter };
+    threads = Math.min(4, Math.max(1, Math.round(Number(threads)) || 1));
+    range = { min, max, useCounter: !!useCounter, continueOnError: !!continueOnError, threads };
     localStorage.setItem(RANGE_KEY, JSON.stringify(range));
     return range;
   }
@@ -1784,6 +1794,59 @@
   let state;
   try { state = Object.assign(initial(), JSON.parse(sessionStorage.getItem(KEY) || '{}')); }
   catch { state = initial(); }
+  if (!Array.isArray(state.errors)) state.errors = [];
+  // === Потоки: список делится между несколькими окнами браузера, каждое окно ведёт свою часть. ===
+  const RUN_KEY = 'yc.enroll.run.' + location.hostname;
+  const threadKey = (run, k) => `yc.enroll.thread.${location.hostname}.${run}.${k}`;
+  const shareOf = (titles, k, n) => titles.filter((_, i) => i % n === k - 1);
+  const threadURL = (run, k) => BASE + `#yc-run=${run}&k=${k}`;
+  (() => {
+    const m = /^#yc-run=([\w-]+)&k=(\d)$/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    const run = GM_getValue(RUN_KEY, null), k = Number(m[2]);
+    if (!run || run.id !== m[1] || k < 2 || k > run.n) return;
+    // Новое окно получает копию sessionStorage открывшего окна: если здесь уже идёт именно этот поток, не трогаем.
+    if (state.thread?.run === run.id && state.thread.k === k) return;
+    if (!window.opener && (['running','manual_course','manual_students'].includes(state.status) || state.phase === 'submitted')) return;
+    state = Object.assign(initial(), { titles: shareOf(run.titles, k, run.n), fileName: run.fileName, status: 'running',
+      thread: { run: run.id, k, n: run.n } });
+    state.log.push(`[${new Date().toLocaleTimeString('ru-RU')}] Окно-поток ${k} из ${run.n}: курсов ${state.titles.length}.`);
+    sessionStorage.setItem(KEY, JSON.stringify(state));
+  })();
+  function threadSnapshot() {
+    return { k: state.thread.k, total: state.titles.length, index: state.index, status: state.status,
+      done: state.done.filter(d => !d.skipped && !d.error).length, current: state.titles[state.index] || '',
+      errors: state.errors, updated: Date.now() };
+  }
+  function threadRows() {
+    if (!state.thread) return [];
+    const rows = [];
+    for (let k = 1; k <= state.thread.n; k++) rows.push(k === state.thread.k ? threadSnapshot() : GM_getValue(threadKey(state.thread.run, k), null) || { k, missing: true });
+    return rows;
+  }
+  function allErrors() {
+    if (!state.thread) return state.errors.map(e => ({ ...e, k: null }));
+    return threadRows().flatMap(r => (r.errors || []).map(e => ({ ...e, k: r.k })));
+  }
+  const nonStop = () => range.continueOnError && !state.test;
+  // Курс с ошибкой записывается в список «Ошибки», работа идёт дальше с чистой формы.
+  function failCourse(message, kind = 'error') {
+    const title = current();
+    if (!title) return;
+    jobId++;
+    const entry = { title, error: String(message).slice(0, 400), kind, count: state.selected, existing: state.existing,
+      time: new Date().toISOString(), row: state.index + 1 };
+    state.done.push(entry); state.errors.push(entry);
+    state.index++; state.phase = 'idle'; state.target = 0; state.selected = 0; state.existing = null; state.manualReason = '';
+    state.status = state.index < state.titles.length ? 'running' : 'done';
+    log(`${kind === 'check' ? 'Проверить' : 'Ошибка'}: «${title}» — ${message}. Записано во вкладку «Ошибки», продолжаю.`);
+    if (state.status === 'running') setTimeout(() => location.assign(BASE), 500);
+  }
+  function uncertain(message) {
+    if (nonStop()) throw new Error(message);
+    status('needs_confirmation', message); log(message); return false;
+  }
   let workbook = null;
   let jobId = 0;
   let active = false;
@@ -1797,6 +1860,7 @@
     if(!Unified.enrollmentBusy)Unified.release('enrollments');
     // Never auto-repeat an uncertain submission on reload.
     sessionStorage.setItem(KEY, JSON.stringify(state));
+    if (state.thread) GM_setValue(threadKey(state.thread.run, state.thread.k), threadSnapshot());
   }
   function log(message) {
     const t = new Date().toLocaleTimeString('ru-RU');
@@ -2022,6 +2086,7 @@
       return;
     }
     const why = 'Курсы не найдены (ни одной кнопки Select).';
+    if (nonStop()) throw new Error('Курс не найден на сайте: поиск не вернул ни одной кнопки Select.');
     courseWasClicked = false;
     status('manual_course', `${why} Выберите курс вручную кнопкой Select.`);
     log(`Нужен ручной выбор курса: ${why}`);
@@ -2262,6 +2327,7 @@
       const next = nextStudentPage(scope);
       const before = pageSignature(scope);
       if (!next) {
+        if (nonStop()) throw new Error(`Выбрано ${state.selected}/${state.target}: не найдена стрелка следующей страницы студентов (студентов на сайте меньше, чем нужно?).`);
         status('manual_students', `Выбрано ${state.selected}/${state.target}. Не найдена стрелка вправо. Перейдите на следующую страницу студентов вручную и нажмите «Продолжить».`);
         log('Не нашёл стрелку вправо; ожидаю ручного перехода.');
         while (state.status === 'manual_students') {
@@ -2288,10 +2354,31 @@
     const add = SA('button[data-cy="add-students"][type="submit"]')
       .find(b => visible(b) && !b.disabled && norm(b.textContent).includes('add'));
     if (!add) throw new Error('Не найдена кнопка Add.');
+    const dialog = addStudentsDialog();
     click(add, 'Add');
-    await delay(600, id);
-    const closed = await waitFor(() => !visible(add) || !add.isConnected, id, 9500);
-    if (!closed) throw new Error('Окно Add Students не закрылось; Enroll Now не нажата.');
+    // Окно считается закрытым, если кнопка Add пропала или стала невидимой с учётом родителей
+    // (модальное окно часто гаснет через opacity/aria-hidden и остаётся в DOM), либо уже появилась Enroll Now.
+    const reallyShown = el => {
+      if (!visible(el)) return false;
+      for (let a = el; a && a !== document.body; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (Number(cs.opacity) === 0 || a.getAttribute('aria-hidden') === 'true' || a.hasAttribute('inert')) return false;
+      }
+      return true;
+    };
+    const isClosed = () => !add.isConnected || !reallyShown(add) || (dialog && (!dialog.isConnected || !reallyShown(dialog))) ||
+      (!addStudentsDialog() && !!dataButton('enroll-now'));
+    let closed = await waitFor(isClosed, id, 8000);
+    if (!closed && reallyShown(add) && !add.disabled) {
+      // Сайт иногда не реагирует на первый клик, пока обрабатывает выбор: один повтор безопасен, Enroll Now ещё не нажата.
+      log('Окно Add Students не закрылось — нажимаю Add ещё раз.');
+      click(add, 'Add (повтор)');
+      closed = await waitFor(isClosed, id, 14000);
+    }
+    if (!closed) {
+      const text = norm(dialog?.textContent || '').slice(0, 160);
+      throw new Error('Окно Add Students не закрылось; Enroll Now не нажата.' + (text ? ` Текст окна: ${text}` : ''));
+    }
     log('Add нажата — список студентов подготовлен.');
     // В некоторых версиях Tutor LMS появляется промежуточное окно Okay уже после Add.
     // Не подтверждаем сообщения об ошибке.
@@ -2356,14 +2443,10 @@
       return msg?.ok ? msg : null;
     }, id, 19000);
     if (outcome?.failed) {
-      status('needs_confirmation', `После Enroll Now сайт сообщил об ошибке: ${outcome.text.slice(0,230)}. Проверьте вручную.`);
-      log('Ошибка при зачислении — переход к следующему курсу заблокирован.');
-      return false;
+      return uncertain(`После Enroll Now сайт сообщил об ошибке: ${outcome.text.slice(0,230)}. Проверьте вручную.`);
     }
     if (!outcome?.ok) {
-      status('needs_confirmation', 'Не найдено подтверждение после Enroll Now. Проверьте зачисление вручную, чтобы не создать дубль.');
-      log('Нет подтверждения зачисления, работа приостановлена.');
-      return false;
+      return uncertain('Не найдено подтверждение после Enroll Now. Проверьте зачисление вручную, чтобы не создать дубль.');
     }
     const okay = outcome.okay || await waitFor(() => {
       const found = okayButton();
@@ -2372,9 +2455,7 @@
     if (okay) {
       const msg = dialogTextForOkay(okay);
       if (isFailureText(msg)) {
-        status('needs_confirmation', `Окно Okay содержит ошибку: ${msg.slice(0,230)}`);
-        log('Остановка: окно Okay содержит сообщение об ошибке.');
-        return false;
+        return uncertain(`Окно Okay содержит ошибку: ${msg.slice(0,230)}`);
       }
       // Save a durable success marker BEFORE clicking Okay: the click may navigate immediately.
       // The next page must advance the index instead of repeating this enrollment.
@@ -2452,8 +2533,11 @@
     } catch (e) {
       if (e.message !== 'STOP') {
         // After an irreversible submission, never retry automatically.
-        status(state.phase === 'submitted' ? 'needs_confirmation' : 'paused', e.message);
-        log(`Остановка: ${e.message}`);
+        if (nonStop()) failCourse(e.message, state.phase === 'submitted' ? 'check' : 'error');
+        else {
+          status(state.phase === 'submitted' ? 'needs_confirmation' : 'paused', e.message);
+          log(`Остановка: ${e.message}`);
+        }
       }
     } finally {
       active = false; save(); render();
@@ -2464,6 +2548,17 @@
     if (['submitted','confirmed_success'].includes(state.phase) || state.status === 'needs_confirmation') {
       status('needs_confirmation', 'Проверьте результат предыдущего зачисления и подтвердите успех перед продолжением.');
       log('Нужно проверить отправленное зачисление, чтобы не создать дубли.'); return;
+    }
+    if (!test && range.threads > 1 && !state.thread) {
+      const rest = state.titles.slice(state.index), n = Math.min(range.threads, rest.length);
+      if (n > 1) {
+        if (!confirm(`Разделить ${rest.length} курсов на ${n} окна? Это окно возьмёт свою часть, остальные окна откроются кнопками на вкладке «Потоки».`)) return;
+        const run = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, titles: rest, fileName: state.fileName, created: Date.now() };
+        GM_setValue(RUN_KEY, run);
+        const keepLog = state.log;
+        state = Object.assign(initial(), { titles: shareOf(rest, 1, n), fileName: state.fileName, log: keepLog, thread: { run: run.id, k: 1, n } });
+        log(`Список разделён на ${n} окна: в этом окне ${state.titles.length} курсов.`);
+      }
     }
     if(!Unified.tryClaimEnrollment())return;
     // Always reload the clean add-new form before Start/Test.
@@ -2554,7 +2649,7 @@
       if (!names.length) throw new Error('В этом столбце не найдено названий курсов.');
       jobId++;
       state.titles = names;
-      state.index = 0; state.done = [];
+      state.index = 0; state.done = []; state.errors = []; state.thread = null;
       state.status = 'idle'; state.phase = 'idle'; state.test = false;
       state.target = 0; state.selected = 0;
       state.manualReason = '';
@@ -2570,24 +2665,69 @@
   let activeTab = 'import';
   function tab(name) {
     activeTab = name;
-    for (const n of ['import','list','log','help']) ui[n].classList.toggle('hidden', n !== name);
+    for (const n of ['import','list','errors','threads','log','help']) ui[n].classList.toggle('hidden', n !== name);
     SA('[data-etab]', ui.root).forEach(b => b.classList.toggle('on', b.dataset.etab === name));
     render();
   }
   function rowStatus(i) {
     const d = state.done[i];
     if (d?.skipped) return ['skipped', 'Пропущен'];
+    if (d?.error) return ['error', d.kind === 'check' ? 'Проверить' : 'Ошибка'];
     if (d?.enough) return ['done', `Уже ${d.existing} студ. — не нужно`];
     if (d) return ['done', (d.manual ? 'Подтверждён вручную' : 'Готово') + (d.count ? ` · +${d.count} студ.` : '') + (d.existing != null ? ` (было ${d.existing})` : '')];
     if (i === state.index && !['idle','done'].includes(state.status)) return [state.status === 'running' ? 'filling' : 'review', STATUS_LABEL[state.status] || state.status];
     return ['', 'В очереди'];
   }
+  function renderErrors(errs) {
+    SA('[data-etab="errors"]', ui.root)[0].textContent = `Ошибки (${errs.length})`;
+    ui.errRows.innerHTML = errs.length ? `<table><thead><tr><th style="width:36px">#</th><th>Курс</th><th>Ошибка</th><th style="width:90px">Тип</th></tr></thead><tbody>${
+      errs.map((e, i) => `<tr><td>${i + 1}</td><td><span class="title" title="${escHTML(e.title)}">${escHTML(e.title)}</span><small>${e.k ? 'окно ' + e.k + ' · ' : ''}${escHTML(new Date(e.time).toLocaleString('ru-RU'))}</small></td><td><small style="color:#a13e2e;font-size:11px">${escHTML(e.error)}</small></td><td><span class="badge ${e.kind === 'check' ? 'review' : 'error'}">${e.kind === 'check' ? 'Проверить' : 'Ошибка'}</span></td></tr>`).join('')
+    }</tbody></table>` : '<div class="empty"><b>Ошибок нет</b>Курсы с ошибками появятся здесь, работа при этом не останавливается.</div>';
+  }
+  function renderThreads() {
+    const btn = SA('[data-etab="threads"]', ui.root)[0];
+    btn.classList.toggle('hidden', !state.thread);
+    if (!state.thread) { if (activeTab === 'threads') { activeTab = 'list'; } return; }
+    const rows = threadRows();
+    btn.textContent = `Потоки (${state.thread.n})`;
+    ui.threadRows.innerHTML = `<table><thead><tr><th style="width:60px">Окно</th><th>Прогресс</th><th>Сейчас</th><th style="width:130px"></th></tr></thead><tbody>${
+      rows.map(r => `<tr class="${r.k === state.thread.k ? 'currentrow' : ''}"><td>${r.k}${r.k === state.thread.k ? '<small>это окно</small>' : ''}</td><td>${r.missing ? '<small>не открыто</small>' :
+        `<span class="ok">${r.done}</span> готово · ${Math.max(0, r.total - r.index)} осталось${r.errors?.length ? ` · <span style="color:#b04439">${r.errors.length} ошиб.</span>` : ''}<small>${escHTML(STATUS_LABEL[r.status] || r.status)}${r.updated && Date.now() - r.updated > 90000 && r.status === 'running' ? ' · нет обновлений больше 1,5 мин' : ''}</small>`}</td><td><span class="title">${escHTML(r.current || '—')}</span></td><td>${r.k === state.thread.k ? '' : `<button data-open-thread="${r.k}">${r.missing ? 'Открыть окно' : 'Открыть снова'}</button>`}</td></tr>`).join('')
+    }</tbody></table>`;
+  }
+  function downloadErrors() {
+    const errs = allErrors();
+    if (!errs.length) { Unified.error('Enrollments: ошибок нет.'); return; }
+    if (typeof XLSX === 'undefined') { Unified.error('Не загрузилась библиотека Excel.'); return; }
+    const ws = XLSX.utils.aoa_to_sheet([['Course Title', 'Ошибка', 'Тип', 'Окно', 'Время'],
+      ...errs.map(e => [e.title, e.error, e.kind === 'check' ? 'Проверить' : 'Ошибка', e.k || '', new Date(e.time).toLocaleString('ru-RU')])]);
+    ws['!cols'] = [{wch:45}, {wch:80}, {wch:12}, {wch:7}, {wch:20}];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Ошибки');
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const url = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    const a = document.createElement('a'); a.href = url; a.download = location.hostname + '-enrollments-errors.xlsx';
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  function requeueErrors() {
+    if (active || ['running','manual_course','manual_students'].includes(state.status)) { Unified.error('Enrollments: сначала остановите работу.'); return; }
+    const titles = [...new Set(allErrors().filter(e => e.kind !== 'check').map(e => e.title))];
+    const checks = allErrors().filter(e => e.kind === 'check').length;
+    if (!titles.length) { Unified.error('Enrollments: нет ошибок, которые можно повторить' + (checks ? ' (курсы «Проверить» нужно сначала проверить вручную).' : '.')); return; }
+    if (!confirm(`Заменить текущий список на ${titles.length} курсов с ошибками?${checks ? ` Курсы «Проверить» (${checks}) не добавляются: по ним Enroll Now уже нажималась.` : ''}`)) return;
+    jobId++;
+    const keepLog = state.log;
+    state = Object.assign(initial(), { titles, fileName: 'повтор ошибок', log: keepLog });
+    log(`В список возвращено курсов с ошибками: ${titles.length}.`);
+    tab('list');
+  }
   function render() {
     if (!ui.root) return;
     const total = state.titles.length;
-    const done = state.done.filter(d => !d.skipped).length, skipped = state.done.length - done;
+    const done = state.done.filter(d => !d.skipped && !d.error).length, skipped = state.done.filter(d => d.skipped).length;
+    const errs = allErrors();
     ui.total.textContent = total; ui.done.textContent = done;
-    ui.left.textContent = Math.max(0, total - state.index); ui.skipped.textContent = skipped;
+    ui.left.textContent = Math.max(0, total - state.index); ui.skipped.textContent = `${errs.length} / ${skipped}`;
+    renderErrors(errs); renderThreads();
     ui.bar.style.width = (total ? 100 * state.index / total : 0) + '%';
     const running = active || state.status === 'running';
     ui.dot.classList.toggle('run', running);
@@ -2634,11 +2774,11 @@
     const page = location.origin + '/wp-admin/admin.php?page=enrollments';
     root.innerHTML = `<div class="body">
       ${isEnrollPage ? '' : `<div class="notice" style="margin:12px 16px 0">Запуск работает только на странице Tutor LMS → Enrollments. Файл можно загрузить уже здесь, список сохранится в этой вкладке. <a href="${escHTML(page)}" id="e-open">Открыть страницу Enrollments →</a></div>`}
-      <div class="stats"><div class="card"><b id="e-total">0</b><span>Курсов в списке</span></div><div class="card done"><b id="e-done">0</b><span>Зачислено</span></div><div class="card"><b id="e-left">0</b><span>Осталось</span></div><div class="card bad"><b id="e-skipped">0</b><span>Пропущено</span></div></div>
+      <div class="stats"><div class="card"><b id="e-total">0</b><span>Курсов в списке</span></div><div class="card done"><b id="e-done">0</b><span>Зачислено</span></div><div class="card"><b id="e-left">0</b><span>Осталось</span></div><div class="card bad"><b id="e-skipped">0</b><span>Ошибки / пропущено</span></div></div>
       <div class="progress"><i id="e-bar"></i></div><div class="current"><i class="dot" id="e-dot"></i><span id="e-current"></span></div>
       <div class="notice reason hidden" id="e-reason"></div>
       <div class="actions"><button class="primary" id="e-start">▶ Старт</button><button id="e-test" title="Один курс без нажатия Enroll Now">🧪 Тест (1 курс)</button><button id="e-pause">Ⅱ Пауза</button><button class="danger" id="e-stop">■ Стоп</button><button class="primary hidden" id="e-confirm">✓ Проверил, зачислено → далее</button><button class="hidden" id="e-skip">Пропустить курс</button></div>
-      <nav class="tabs"><button data-etab="import" class="on">Импорт Excel</button><button data-etab="list">Список курсов</button><button data-etab="log">Журнал</button><button data-etab="help">Как работать</button></nav>
+      <nav class="tabs"><button data-etab="import" class="on">Импорт Excel</button><button data-etab="list">Список курсов</button><button data-etab="errors">Ошибки</button><button data-etab="threads" class="hidden">Потоки</button><button data-etab="log">Журнал</button><button data-etab="help">Как работать</button></nav>
       <div class="view" id="e-import"><div class="tools"><button id="e-template">↓ Шаблон Excel</button><span style="flex:1"></span><button class="danger" id="e-reset">Очистить список и журнал</button></div>
         <div class="drop" id="e-drop"><label for="e-file">Выбрать Excel-файл</label><input id="e-file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · .xlsx / .xls / .csv</small><small class="name" id="e-filename"></small></div>
         <div class="mapping"><label>Лист</label><select id="e-sheet"><option value="0">Лист 1</option></select><label>Столбец</label><input type="text" id="e-column" value="A" title="Буква столбца (A, B, C…) или номер"><label>Начать со строки</label><input type="text" id="e-row" value="1" inputmode="numeric"></div>
@@ -2646,17 +2786,27 @@
         <div class="box"><b>Студентов на курс</b><small>Для каждого курса берётся случайное число из диапазона. Настройка сохраняется для этого сайта.</small>
           <div class="tools" style="align-items:center;margin:0"><span>от</span><input type="number" id="e-min" min="1" max="500" style="width:80px"><span>до</span><input type="number" id="e-max" min="1" max="500" style="width:80px"><span class="hint" id="e-range-msg" style="margin:0"></span></div>
           <label class="hint" style="display:block;margin-bottom:0"><input type="checkbox" id="e-counter"> Учитывать студентов, которые уже есть на курсе (счётчик с иконкой человека): добавлять только недостающих до выбранного числа</label></div>
+        <div class="box"><b>Режим работы</b><small>Настройки сохраняются для этого сайта.</small>
+          <label class="hint" style="display:block;margin:0 0 8px"><input type="checkbox" id="e-nonstop"> Не останавливаться на ошибках: курс с ошибкой записывается во вкладку «Ошибки», работа идёт дальше</label>
+          <div class="tools" style="align-items:center;margin:0"><span>Окон (потоков)</span><select id="e-threads-n"><option value="1">1 — обычный режим</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
+          <small style="margin:6px 0 0">При 2–4 окнах «Старт» делит список: это окно берёт свою часть, остальные открываются кнопками на вкладке «Потоки».</small></div>
         <div class="tools"><button class="primary" id="e-read">↻ Прочитать столбец</button></div>
         <p class="hint" id="e-preview"></p>
         <p class="hint">Нужен только один столбец с <b>точными названиями курсов</b>, как они написаны на сайте. Строка-заголовок «Course Title» / «Название курса» пропускается автоматически. Студентов в файл добавлять не нужно: скрипт сам выбирает их из списка сайта, количество задаётся диапазоном ниже.</p></div>
       <div class="view hidden" id="e-list"><div id="e-rows"></div></div>
+      <div class="view hidden" id="e-errors"><div class="tools"><button id="e-err-dl">↓ Скачать ошибки (Excel)</button><button id="e-err-requeue">Вернуть ошибки в список</button></div><div id="e-err-rows"></div>
+        <p class="hint">Курс с ошибкой не останавливает работу: он попадает сюда, а скрипт переходит к следующему (галочка «Не останавливаться на ошибках»). «Проверить» означает, что Enroll Now уже нажата, но ответ сайта непонятен: откройте курс и посмотрите, зачислены ли студенты, прежде чем запускать его снова. В файле Excel первый столбец Course Title, поэтому его можно сразу загрузить для повторной обработки.</p></div>
+      <div class="view hidden" id="e-threads"><div id="e-thread-rows"></div>
+        <p class="hint">Каждое окно ведёт свою часть списка и само переходит к следующему курсу. Держите окна открытыми и не сворачивайте их: в свёрнутом или фоновом окне браузер сильно замедляет таймеры, и поток почти останавливается. Удобнее всего расположить окна рядом. Не больше 3–4 окон: каждое создаёт нагрузку на сайт.</p></div>
       <div class="view hidden" id="e-log"><div id="e-logs"></div></div>
       <div class="view help hidden" id="e-help"><h3>Что делает скрипт</h3><p>Для каждого курса из Excel открывает форму Tutor LMS «Enroll Students», находит курс по названию, отмечает случайное количество студентов из заданного диапазона (по умолчанию 20–60) и нажимает Add → Enroll Now. Если включён учёт счётчика, из этого числа вычитаются студенты, которые уже есть на курсе; если их уже достаточно, курс пропускается. Страницы, где все студенты уже выбраны или недоступны, пропускаются автоматически. Затем подтверждает окно Okay и переходит к следующему курсу.</p>
         <h3>Какой файл нужен</h3><p>Excel (.xlsx, .xls) или .csv. Один лист, один столбец, одно название курса в строке:</p>
         <table><tr><th></th><th>A</th></tr><tr><td>1</td><td>Course Title</td></tr><tr><td>2</td><td>Digital Marketing Basics</td></tr><tr><td>3</td><td>Photoshop for Beginners</td></tr></table>
         <p>Заголовок в первой строке необязателен. Если названия лежат в другом столбце или ниже, укажите столбец и строку на вкладке «Импорт Excel». Готовый пример: кнопка «↓ Шаблон Excel».</p>
         <h3>Порядок работы</h3><ol><li>Откройте <a href="${escHTML(page)}">Tutor LMS → Enrollments</a> на <b>${escHTML(location.hostname)}</b>.</li><li>Загрузите файл, проверьте лист и столбец, нажмите «Прочитать столбец». Список появится на вкладке «Список курсов».</li><li>Нажмите «🧪 Тест (1 курс)»: скрипт выберет курс и студентов и нажмёт Add, но <b>не нажмёт Enroll Now</b>. Проверьте форму глазами.</li><li>Если всё верно, нажмите «▶ Старт». Не переключайте вкладку на другие страницы во время работы.</li></ol>
-        <h3>Если что-то пошло не так</h3><ul><li>Найдено несколько курсов или ни одного: выбирается первый результат; если результатов нет, скрипт ждёт, пока вы нажмёте Select вручную.</li><li>Не нашлась стрелка следующей страницы студентов: перейдите вручную и нажмите «Продолжить».</li><li>После Enroll Now нет понятного ответа сайта: скрипт останавливается, чтобы не создать дубль. Проверьте курс и нажмите «✓ Проверил, зачислено → далее» или «Пропустить курс».</li><li>Список и прогресс хранятся только в этой вкладке браузера. Закрыли вкладку — загрузите файл заново.</li></ul></div>
+        <h3>Ошибки без остановки</h3><p>При включённой галочке «Не останавливаться на ошибках» курс с проблемой записывается во вкладку «Ошибки», и скрипт переходит к следующему. Список можно скачать в Excel или вернуть в работу кнопкой «Вернуть ошибки в список». Тест всегда останавливается на ошибке.</p>
+        <h3>Несколько окон</h3><p>Выберите 2–4 окна в «Режим работы» и нажмите «▶ Старт»: список делится между окнами, это окно сразу начинает свою часть, остальные открываются кнопками на вкладке «Потоки». Окна не сворачивайте: в свёрнутом окне браузер почти останавливает скрипт.</p>
+        <h3>Если что-то пошло не так</h3><ul><li>Найдено несколько курсов или ни одного: выбирается первый результат; если результатов нет, скрипт ждёт, пока вы нажмёте Select вручную.</li><li>Не нашлась стрелка следующей страницы студентов: перейдите вручную и нажмите «Продолжить».</li><li>После Enroll Now нет понятного ответа сайта: курс попадает в «Ошибки» с типом «Проверить» (или, если галочка выключена, скрипт останавливается), чтобы не создать дубль. Проверьте курс и нажмите «✓ Проверил, зачислено → далее» или «Пропустить курс».</li><li>Список и прогресс хранятся только в этой вкладке браузера. Закрыли вкладку — загрузите файл заново.</li></ul></div>
     </div>`;
     Unified.enrollRoot.append(root);
     const get = id => S('#' + id, root);
@@ -2665,7 +2815,8 @@
       skipped:get('e-skipped'), bar:get('e-bar'), dot:get('e-dot'), current:get('e-current'), reason:get('e-reason'),
       logs:get('e-logs'), rows:get('e-rows'), start:get('e-start'), test:get('e-test'), pause:get('e-pause'), stop:get('e-stop'),
       confirm:get('e-confirm'), skip:get('e-skip'), read:get('e-read'), reset:get('e-reset'), filename:get('e-filename'),
-      import:get('e-import'), list:get('e-list'), log:get('e-log'), help:get('e-help') };
+      import:get('e-import'), list:get('e-list'), log:get('e-log'), help:get('e-help'), errors:get('e-errors'), threads:get('e-threads'),
+      errRows:get('e-err-rows'), threadRows:get('e-thread-rows') };
     SA('[data-etab]', root).forEach(b => b.addEventListener('click', () => tab(b.dataset.etab)));
     ui.file.addEventListener('change', () => onFile(ui.file.files[0]));
     const drop = get('e-drop');
@@ -2674,10 +2825,24 @@
     drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });
     ui.sheets.addEventListener('change', buildTitles);
     const rmin = get('e-min'), rmax = get('e-max'), rcount = get('e-counter'), rmsg = get('e-range-msg');
-    rmin.value = range.min; rmax.value = range.max; rcount.checked = range.useCounter;
-    const onRange = () => { try { saveRange(rmin.value, rmax.value, rcount.checked); rmsg.textContent = 'Сохранено'; rmsg.style.color = ''; }
+    const rnon = get('e-nonstop'), rthreads = get('e-threads-n');
+    rmin.value = range.min; rmax.value = range.max; rcount.checked = range.useCounter; rnon.checked = range.continueOnError; rthreads.value = String(range.threads);
+    const onRange = () => { try { saveRange(rmin.value, rmax.value, rcount.checked, rnon.checked, rthreads.value); rmsg.textContent = 'Сохранено'; rmsg.style.color = ''; }
       catch (e) { rmsg.textContent = e.message; rmsg.style.color = '#a13e2e'; } };
-    for (const el of [rmin, rmax, rcount]) el.addEventListener('change', onRange);
+    for (const el of [rmin, rmax, rcount, rnon, rthreads]) el.addEventListener('change', onRange);
+    get('e-err-dl').addEventListener('click', downloadErrors);
+    get('e-err-requeue').addEventListener('click', requeueErrors);
+    ui.threadRows.addEventListener('click', e => {
+      const b = e.target.closest('[data-open-thread]'); if (!b || !state.thread) return;
+      const k = Number(b.dataset.openThread), n = state.thread.n;
+      const w = Math.floor(screen.availWidth / 2), h = Math.floor(screen.availHeight / 2);
+      const pos = [[0,0],[w,0],[0,h],[w,h]][(k - 1) % 4];
+      const win = window.open(threadURL(state.thread.run, k), `yc-enroll-${state.thread.run}-${k}`, `popup=yes,width=${w},height=${h},left=${pos[0]},top=${pos[1]}`);
+      if (!win) Unified.error('Браузер заблокировал новое окно. Разрешите всплывающие окна для этого сайта и нажмите кнопку ещё раз.');
+      else log(`Открыто окно-поток ${k} из ${n}.`);
+    });
+    // Пока открыты «Потоки» или «Ошибки», подтягиваем состояние других окон.
+    setInterval(() => { if (state.thread && ['threads','errors'].includes(activeTab)) render(); }, 3000);
     ui.read.addEventListener('click', buildTitles);
     ui.reset.addEventListener('click', reset);
     get('e-template').addEventListener('click', () => Unified.downloadTemplate?.('enroll'));
@@ -2710,11 +2875,16 @@
         }
       }, true);
     }
-    tab(state.titles.length ? 'list' : 'import');
+    tab(state.thread && state.thread.k === 1 ? 'threads' : state.titles.length ? 'list' : 'import');
   }
 
   function restore() {
     if (!isEnrollPage) { buildPanel(); return; }
+    if (state.phase === 'submitted' && state.status === 'running' && range.continueOnError && !state.test) {
+      buildPanel();
+      if (Unified.tryClaimEnrollment()) failCourse('Страница обновилась сразу после Enroll Now — проверьте, зачислены ли студенты.', 'check');
+      return;
+    }
     if(state.phase==='submitted'){
       state.status='needs_confirmation';state.manualReason='После Enroll Now результат требует ручной проверки. Повторная отправка заблокирована.';save();
     }
