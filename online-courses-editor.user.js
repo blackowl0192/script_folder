@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.6.0
+// @version      1.6.1
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -475,8 +475,16 @@
   async function writeImage(key,r){
     guard();const old=one('.media-modal',document,false);
     if(old){one('.media-modal-close',old).click();await waitFor(()=>!one('.media-modal',document,false),'закрытие старого окна медиатеки');}
-    const buttons=[...document.querySelectorAll('[data-cy="media-preview"] [data-cy="replace-media"]')];
-    if(buttons.length!==1)throw fail('Не найдена единственная кнопка Replace Image. Update не нажат.');
+    let buttons=[...document.querySelectorAll('[data-cy="media-preview"] [data-cy="replace-media"]')];
+    // У курса без обложки Tutor LMS показывает не Replace Image, а пустой блок с кнопкой Upload Thumbnail.
+    // На той же странице есть Upload Video (Intro Video) с тем же data-cy, его исключаем.
+    if(!buttons.length){
+      const empty=[...document.querySelectorAll('[data-cy="upload-media"]')].filter(e=>visible(e)&&!/video|видео/i.test(e.textContent));
+      const named=empty.filter(e=>/thumbnail|миниатюр|обложк|изображен|image/i.test(e.textContent));
+      buttons=empty.length===1?empty:named.length===1?named:[];
+      if(buttons.length)log('info','Обложки у курса нет: используем кнопку «'+buttons[0].textContent.trim()+'»',r);
+    }
+    if(buttons.length!==1)throw fail('Не найдена единственная кнопка Replace Image или Upload Thumbnail. Update не нажат.');
     log('info',`Меняем картинку: поиск img=${key}`,r);guard();buttons[0].click();
     const modal=await waitFor(()=>one('.media-modal',document,false),'окно медиатеки');
     let input=one('#media-search-input',modal,false);
