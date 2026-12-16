@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.5.1
+// @version      1.6.0
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -755,9 +755,10 @@
       <div class="body"><div class="stats"><div class="card"><b id="total">0</b><span>Курсов в файле</span></div><div class="card done"><b id="done">0</b><span>Проверено и готово</span></div><div class="card"><b id="pending">0</b><span>В очереди / работе</span></div><div class="card bad"><b id="errors">0</b><span>Ошибки / проверка</span></div></div>
       <div class="progress"><i id="bar"></i></div><div class="current"><i class="dot" id="dot"></i><span id="current">Загрузите файл с курсами</span></div>
       <div class="actions"><button class="primary" id="start">▶ Начать</button><button id="one">Один курс</button><button id="pause">Ⅱ Пауза</button><button class="danger" id="stop">■ Стоп</button><button id="retry">Повторить ошибки</button><button id="report">↓ Отчёт</button></div>
-      <nav class="tabs"><button data-tab="queue" class="on">Очередь</button><button data-tab="processed">Обработанные</button><button data-tab="import">Импорт Excel</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button><button data-tab="help">Как работать</button></nav>
+      <nav class="tabs"><button data-tab="queue" class="on">Очередь</button><button data-tab="processed">Обработанные</button><button data-tab="import">Импорт Excel</button><button data-tab="mdel">Удаление картинок</button><button data-tab="log">Журнал</button><button data-tab="settings">Настройки</button><button data-tab="help">Как работать</button></nav>
       <div class="view" id="queue"><div class="tools"><input type="search" id="search" placeholder="Название или ID курса…"><select id="filter"><option value="all">Все статусы</option><option value="pending">В очереди</option><option value="done">Выполнено</option><option value="error">Ошибки и проверка</option><option value="skipped">Пропущено</option></select></div><div id="rows"></div></div>
       <div class="view hidden" id="import"><div class="tools"><button id="template">↓ Шаблон Excel</button><span style="flex:1"></span><button class="danger" id="resetAll">Очистить форму и всю историю</button></div><div class="drop" id="drop"><label for="file">Выбрать Excel-файл</label><input id="file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · .xlsx / .xls / .csv</small><small id="filename">Данные читаются локально в браузере</small></div><div id="mapping" class="hidden"><div class="mapping"><label>Лист</label><select id="sheet"></select><label>Название</label><select id="mapTitle"></select><label>Курс (ссылка, ID или slug)</label><select id="mapURL"></select><label>HTML-описание</label><select id="mapDescription"></select><label>Обычная цена</label><select id="mapPrice"></select><label>Картинка img (необязательно)</label><select id="mapImg"></select></div><p class="hint">Курс можно указать ссылкой редактора с course_id, просто числовым ID, публичной ссылкой на курс или его slug: ID будет найден на текущем сайте. Цены 3.42€, €3,42 или 3.42 EUR станут 3.42; в WordPress передаётся только число. Пустые значения не заменяют существующие поля. img необязателен: цифры в текстовом формате Excel. Картинка заменяется первой. Порядок очереди (перемешивать или как в Excel) задаётся в «Настройках»; исходные номера строк Excel сохраняются.</p><div class="tools"><button id="check">Проверить файл</button><label class="hint" style="margin:0;align-self:center"><input type="checkbox" id="checkImages" checked> и картинки в медиатеке</label><span style="flex:1"></span><button class="primary" id="load">Загрузить в очередь</button></div><div id="checkResult" class="check"></div></div><p class="hint">Новая загрузка заменяет текущую очередь. Перед этим можно скачать отчёт. Заголовки должны находиться в первой строке.</p>${uploaderHTML('c')}</div>
+      <div class="view hidden" id="mdel"><div class="notice">Удаление из медиатеки необратимо: файлы удаляются навсегда, без корзины. Очередь курсов этот раздел не меняет.</div><div class="drop" id="md-drop"><label for="md-file">Выбрать Excel-файл</label><input id="md-file" type="file" accept=".xlsx,.xls,.csv" hidden><small>Или перетащите сюда · картинки ищутся по столбцу img</small><small id="md-filename">Файл не выбран</small></div><div id="md-mapping" class="hidden"><div class="mapping"><label>Лист</label><select id="md-sheet"></select><label>Столбец img</label><select id="md-col"></select></div></div><p class="hint">Или вставьте значения img вручную, по одному в строке:</p><textarea id="md-list" rows="4" style="width:100%;box-sizing:border-box;border:1px solid #dce3ed;border-radius:8px;padding:8px;font:12px monospace" placeholder="46020317267655"></textarea><p class="hint">Ищется файл, имя которого без расширения и суффиксов WordPress (-150x150, -scaled) точно совпадает со значением img. Сначала нажмите «Найти», проверьте список, снимите галочки с лишнего и только потом удаляйте.</p><div class="tools"><button id="md-find">Найти в медиатеке</button><span style="flex:1"></span><button id="md-report" disabled>↓ Отчёт</button><button class="danger" id="md-delete" disabled>Удалить выбранные</button></div><div id="md-result" class="check"></div></div>
       <div class="view hidden" id="log"><div class="tools"><button id="downloadLog">↓ Скачать журнал</button><span class="hint">Последние 1500 событий</span></div><div id="logs"></div></div>
       <div class="view hidden" id="settings"><label class="setting"><div>Пауза между курсами<small>Секунды после проверки сохранения</small></div><input id="delay" type="number" min="1" max="60" value="3"></label><label class="setting"><input id="stopOnError" type="checkbox"><div>Останавливаться при любой ошибке<small>Потеря авторизации всегда останавливает очередь</small></div></label><label class="setting"><input id="shuffle" type="checkbox"><div>Перемешивать курсы при импорте<small>Выключите, чтобы очередь шла в порядке строк Excel. Действует на следующий импорт.</small></div></label><label class="setting"><input id="preview" type="checkbox"><div>Предпросмотр в режиме «Один курс»<small>Перед Update показать «было → станет» и дождаться подтверждения</small></div></label><label class="setting"><input id="acceptZeroSale" type="checkbox"><div>При проверке принимать Sale Price = 0<small>Только если сайт возвращает ноль вместо пустого поля. Перед Update поле всё равно очищается.</small></div></label><div class="setting"><div>Slug из Title<small>Генерируется автоматически, если Title заполнен</small></div><span class="badge done">Включено</span></div><div class="setting"><div>Очищать Sale Price<small>Для каждого обрабатываемого курса, включая значение 0</small></div><span class="badge done">Всегда</span></div><p class="hint">После Update страница перезагружается. «Выполнено» появляется только после сверки сохранённых полей. По умолчанию требуется пустое Sale Price. При необходимости разрешите нулевое значение переключателем выше. Ненулевая скидка всегда считается расхождением.</p><button id="backup">↓ Резервная копия JSON</button></div>
       <div class="view help hidden" id="help"><h3>Курсы — как работать</h3><ol><li>Откройте админ-панель сайта <strong>${esc(location.hostname)}</strong> и войдите с правами на редактирование курсов.</li><li>На вкладке «Курсы» откройте «Импорт Excel», выберите файл и лист. Сопоставьте Title, Course URL, Description, Regular Price; img необязателен.</li><li>Курс указывается ссылкой редактора <code>page=create-course&amp;course_id=…</code>, числовым ID, публичной ссылкой или slug курса на <strong>${esc(location.hostname)}</strong>. Чужие домены отклоняются. Кнопка «Проверить файл» заранее покажет ошибки и отсутствующие картинки. Готовый шаблон: «↓ Шаблон Excel».</li><li>Нажмите «Загрузить в очередь»: по умолчанию курсы перемешиваются (можно выключить в «Настройках»), номер исходной строки Excel сохраняется в журнале и отчёте. Затем нажмите «Один курс»: перед Update откроется предпросмотр «было → станет». Если результат правильный, нажмите «Начать» для остальных.</li><li>Скрипт обновит заголовок, slug, цену, HTML и, если указан img, обложку; Sale Price очищается. После Update он перезагрузит редактор и сверит сохранение.</li><li>В конце скачайте «Отчёт»; подробности ошибок доступны через «⋯» и «Журнал».</li></ol><h3>Пауза и ошибки</h3><p>Используйте «Пауза» или «Стоп» для прекращения новых действий. Уже отправленное сохранение может завершиться; после возобновления оно сначала проверяется. Не редактируйте запись вручную во время автоматизации. При ошибках используйте «Повторить ошибки» только после проверки причины.</p><h3>Описание и изображения</h3><p>Description содержит HTML. Изображение img — числовое имя файла в медиатеке (не WordPress attachment ID). Картинки можно заранее загрузить в медиатеку прямо отсюда: «Импорт Excel» → «Картинки в медиатеку». Пустые значения не перезаписывают существующие поля, кроме Sale Price. Изменение slug само по себе не создаёт редирект со старого адреса.</p><h3>Несколько сайтов</h3><p>На каждом домене своя очередь, журнал и настройки. Для работы с другим сайтом сначала откройте его wp-admin и импортируйте отдельный Excel с адресами именно этого сайта. Данные и история ${esc(location.hostname)} не будут смешаны с другими сайтами.</p></div>
@@ -781,7 +782,7 @@
     on('prev','click',()=>{page=Math.max(0,page-1);renderRows();});on('next','click',()=>{page++;renderRows();});
     on('file','change',e=>readFile(e.target.files[0]));on('sheet','change',mapping);
     const drop=root.getElementById('drop');drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});drop.addEventListener('dragleave',()=>drop.classList.remove('over'));drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');readFile(e.dataTransfer.files[0]);});
-    on('load','click',loadQueue);on('check','click',checkFile);on('template','click',()=>downloadTemplate('course'));bindUploader('c');on('report','click',report);on('downloadLog','click',downloadLog);
+    on('load','click',loadQueue);on('check','click',checkFile);on('template','click',()=>downloadTemplate('course'));bindUploader('c');bindMediaDelete();on('report','click',report);on('downloadLog','click',downloadLog);
     on('backup','click',()=>download(JSON.stringify(state,null,2),EXPORT_PREFIX+'course-manager-backup.json','application/json'));
     on('retry','click',()=>{if(!editable())return;let n=0;state.rows.forEach(r=>{if(r.status==='error'&&!r.invalid){r.status='pending';r.message='Повторная попытка';delete r.expected;delete r.saveAt;n++;}});persist();log('info',`Возвращено в очередь: ${n}`);});
     on('delay','change',e=>{if(!editable())return;state.settings.delay=Math.min(60,Math.max(1,Number(e.target.value)||3));e.target.value=state.settings.delay;persist();});
@@ -794,7 +795,7 @@
     on('drag','pointermove',e=>{if(!drag)return;panel.style.left=Math.max(0,Math.min(innerWidth-panel.offsetWidth,e.clientX-drag.x))+'px';panel.style.top=Math.max(0,Math.min(innerHeight-panel.offsetHeight,e.clientY-drag.y))+'px';panel.style.right='auto';panel.style.bottom='auto';});on('drag','pointerup',()=>drag=null);
     render();if(!state.rows.length)tab('import');
   }
-  function tab(name){activeTab=name;page=0;filter='all';root.getElementById('filter').value='all';for(const n of ['queue','import','log','settings','help'])root.getElementById(n).classList.toggle('hidden',n==='queue'?!['queue','processed'].includes(name):n!==name);root.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));render();}
+  function tab(name){activeTab=name;page=0;filter='all';root.getElementById('filter').value='all';for(const n of ['queue','import','mdel','log','settings','help'])root.getElementById(n).classList.toggle('hidden',n==='queue'?!['queue','processed'].includes(name):n!==name);root.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));render();}
   function message(s){root.querySelector('.errorbox')?.remove();const e=document.createElement('div');e.className='errorbox';const close=document.createElement('button');close.textContent='×';close.onclick=()=>e.remove();e.append(close,document.createTextNode(s));panel.append(e);}
   function editable(){const l=GM_getValue(LEASE,null);if(busy||(l&&l.expires>Date.now())){message('Сначала остановите обработку и дождитесь завершения текущего действия.');return false;}state=GM_getValue(KEY,empty());return true;}
   function resetAll(){
@@ -1020,6 +1021,78 @@
     };
     root.getElementById(p+'-up-files').addEventListener('change',e=>handle(e.target));
     root.getElementById(p+'-up-dir').addEventListener('change',e=>handle(e.target));
+  }
+  // === Удаление картинок из медиатеки по столбцу img (отдельно от очереди курсов) ===
+  let mdBook=null,mdName='',mdItems=[],mdLog=[],mdWorking=false;
+  function bindMediaDelete(){
+    const el=id=>root.getElementById(id),out=()=>el('md-result');
+    const sheetRows=()=>XLSX.utils.sheet_to_json(mdBook.Sheets[mdBook.SheetNames[Number(el('md-sheet').value)]],{header:1,defval:'',raw:false,blankrows:true});
+    const columns=()=>{const header=sheetRows()[0]||[];el('md-col').innerHTML='<option value="">Выберите колонку…</option>'+header.map((h,i)=>`<option value="${i}">${esc(h||`Колонка ${i+1}`)}</option>`).join('');const i=header.findIndex(h=>normalizeHeader(h)==='img');el('md-col').value=i<0?'':String(i);};
+    const readBook=async file=>{
+      if(!file)return;
+      try{if(typeof XLSX==='undefined')throw fail('Не загрузилась библиотека Excel. Проверьте @require в Tampermonkey.');if(file.size>25*1024*1024)throw fail('Файл больше 25 МБ.');mdBook=XLSX.read(await file.arrayBuffer(),{type:'array',cellDates:false});mdName=file.name;el('md-filename').textContent=file.name;el('md-sheet').innerHTML=mdBook.SheetNames.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('');el('md-mapping').classList.remove('hidden');columns();}catch(e){message(e.message||String(e));}
+    };
+    const values=()=>{
+      const raw=[];
+      if(mdBook&&el('md-col').value!==''){const c=Number(el('md-col').value);sheetRows().slice(1).forEach((line,i)=>raw.push({v:String(line[c]??'').trim(),src:'строка '+(i+2)}));}
+      el('md-list').value.split(/\r?\n/).forEach((v,i)=>raw.push({v:v.trim(),src:'вставка '+(i+1)}));
+      const seen=new Map();
+      for(const {v,src} of raw){if(!v)continue;const bad=/^\d+(?:[.,]\d+)?e\+?\d+$/i.test(v);const key=bad?v:Unified.mediaStem(v);if(!key)continue;if(!seen.has(key))seen.set(key,{key,src,bad});}
+      return [...seen.values()];
+    };
+    const blocked=()=>{if(busy||tBusy||uploading||mdWorking){message(mdWorking?'Операция с медиатекой уже идёт.':'Сначала остановите очередь и дождитесь окончания загрузки картинок.');return true;}return false;};
+    const update=()=>{const n=mdItems.reduce((a,x)=>a+x.media.filter(m=>m.checked&&!m.deleted).length,0);el('md-delete').textContent='Удалить выбранные ('+n+')';el('md-delete').disabled=mdWorking||!n;el('md-find').disabled=mdWorking;el('md-report').disabled=mdWorking||!mdLog.length;};
+    const draw=()=>{
+      const found=mdItems.filter(x=>x.media.length).length,miss=mdItems.filter(x=>!x.media.length&&!x.error).length,err=mdItems.filter(x=>x.error).length;
+      const rows=mdItems.map((x,i)=>{
+        if(x.error)return `<tr class="err"><td class="mono">${esc(x.key)}</td><td colspan="2">${esc(x.error)}</td></tr>`;
+        if(!x.media.length)return `<tr class="warn"><td class="mono">${esc(x.key)}</td><td colspan="2">Не найдено в медиатеке</td></tr>`;
+        return x.media.map((m,j)=>`<tr><td class="mono">${j?'':esc(x.key)+(x.media.length>1?`<br><small>${x.media.length} файла</small>`:'')}</td><td><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-md="${i}:${j}" ${m.checked?'checked':''} ${m.deleted||mdWorking?'disabled':''}><img src="${esc(m.thumb)}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:6px;background:#eef2f7"><span style="overflow-wrap:anywhere">ID ${esc(m.id)} · <a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.file)}</a>${m.post?`<small>прикреплена к записи #${esc(m.post)}</small>`:''}</span></label></td><td style="width:120px">${m.deleted?'<span class="badge done">Удалено</span>':m.error?`<span class="badge error">${esc(m.error)}</span>`:''}</td></tr>`).join('');
+      }).join('');
+      out().innerHTML=`<div class="sum ${err?'bad':''}">Значений img: ${mdItems.length} · найдено: ${found} · не найдено: ${miss}${err?' · ошибок: '+err:''}</div><table><thead><tr><th style="width:130px">img</th><th>Файл в медиатеке</th><th style="width:120px">Результат</th></tr></thead><tbody>${rows}</tbody></table>`;
+      out().querySelectorAll('[data-md]').forEach(c=>c.addEventListener('change',()=>{const [i,j]=c.dataset.md.split(':').map(Number);mdItems[i].media[j].checked=c.checked;update();}));
+      update();
+    };
+    const find=async()=>{
+      if(blocked())return;
+      const list=values();if(!list.length){message('Нет значений img: выберите Excel-файл и столбец или вставьте значения.');return;}
+      mdWorking=true;mdLog=[];mdItems=list.map(x=>({key:x.key,src:x.src,media:[],error:x.bad?'Научная запись числа: задайте текстовый формат ячеек Excel.':''}));update();let n=0;
+      try{
+        await Unified.pool(mdItems.filter(x=>!x.error),4,async x=>{
+          try{
+            const items=await Unified.rest('wp/v2/media?per_page=100&search='+encodeURIComponent(x.key)+'&_fields=id,source_url,title,post,media_details');
+            x.media=(items||[]).filter(m=>Unified.mediaStem(m.source_url)===x.key||String(m.title?.rendered||'').trim().toLowerCase()===x.key).map(m=>({id:m.id,url:m.source_url,file:decodeURIComponent(String(m.source_url||'').split('/').pop()||''),thumb:m.media_details?.sizes?.thumbnail?.source_url||m.source_url,post:m.post||0,checked:true,deleted:false,error:''}));
+          }catch(e){x.error='Не удалось проверить: '+(e.message||e);}
+          out().textContent=`Ищем в медиатеке: ${++n} из ${mdItems.length}…`;
+        });
+      }finally{mdWorking=false;draw();}
+    };
+    const remove=async()=>{
+      if(blocked())return;
+      const targets=mdItems.flatMap(x=>x.media.filter(m=>m.checked&&!m.deleted).map(m=>({x,m})));
+      if(!targets.length)return;
+      const attached=targets.filter(t=>t.m.post).length;
+      if(!confirm(`Удалить навсегда ${targets.length} файл(ов) из медиатеки ${location.hostname}?${attached?`\n${attached} из них прикреплены к записям.`:''}\nВосстановить их будет нельзя.`))return;
+      mdWorking=true;draw();let n=0;
+      try{
+        await Unified.pool(targets,3,async({x,m})=>{
+          try{await Unified.rest('wp/v2/media/'+m.id+'?force=true',{method:'DELETE'});m.deleted=true;m.error='';mdLog.push([x.key,m.id,m.file,m.url,'Удалено','']);}
+          catch(e){m.error=e.message||String(e);mdLog.push([x.key,m.id,m.file,m.url,'Ошибка',m.error]);}
+          out().querySelector('.sum').textContent=`Удаляем: ${++n} из ${targets.length}…`;
+        });
+      }finally{
+        mdWorking=false;draw();
+        const ok=targets.filter(t=>t.m.deleted).length;
+        out().querySelector('.sum').textContent=`Удалено: ${ok} из ${targets.length}${ok<targets.length?' · ошибок: '+(targets.length-ok):''}. Скачайте отчёт, если он нужен.`;
+        out().querySelector('.sum').classList.toggle('bad',ok<targets.length);
+      }
+    };
+    el('md-file').addEventListener('change',e=>{readBook(e.target.files[0]);e.target.value='';});
+    el('md-sheet').addEventListener('change',columns);
+    const drop=el('md-drop');drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('over');});drop.addEventListener('dragleave',()=>drop.classList.remove('over'));drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');readBook(e.dataTransfer.files[0]);});
+    el('md-find').addEventListener('click',find);el('md-delete').addEventListener('click',remove);
+    el('md-report').addEventListener('click',()=>download(csv([['img','Media ID','File','URL','Result','Error'],...mdLog]),EXPORT_PREFIX+'media-delete-report.csv','text/csv;charset=utf-8'));
+    update();
   }
   function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
   function csv(rows){return '\uFEFF'+rows.map(r=>r.map(v=>{let s=String(v??'');if(/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}).join(';')).join('\r\n');}
