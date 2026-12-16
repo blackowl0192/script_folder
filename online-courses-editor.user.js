@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.6.1
+// @version      1.6.2
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -475,16 +475,30 @@
   async function writeImage(key,r){
     guard();const old=one('.media-modal',document,false);
     if(old){one('.media-modal-close',old).click();await waitFor(()=>!one('.media-modal',document,false),'закрытие старого окна медиатеки');}
-    let buttons=[...document.querySelectorAll('[data-cy="media-preview"] [data-cy="replace-media"]')];
-    // У курса без обложки Tutor LMS показывает не Replace Image, а пустой блок с кнопкой Upload Thumbnail.
-    // На той же странице есть Upload Video (Intro Video) с тем же data-cy, его исключаем.
-    if(!buttons.length){
-      const empty=[...document.querySelectorAll('[data-cy="upload-media"]')].filter(e=>visible(e)&&!/video|видео/i.test(e.textContent));
-      const named=empty.filter(e=>/thumbnail|миниатюр|обложк|изображен|image/i.test(e.textContent));
-      buttons=empty.length===1?empty:named.length===1?named:[];
-      if(buttons.length)log('info','Обложки у курса нет: используем кнопку «'+buttons[0].textContent.trim()+'»',r);
+    // У курса без обложки Tutor LMS показывает не Replace Image, а пустой блок с кнопкой Upload Thumbnail
+    // (data-cy="upload-media"). Тот же data-cy у Upload Video (Intro Video), его исключаем.
+    // Блок может появиться не сразу, поэтому ждём до 10 секунд.
+    const coverButton=()=>{
+      const replace=[...document.querySelectorAll('[data-cy="media-preview"] [data-cy="replace-media"]')];
+      if(replace.length)return replace.length===1?replace[0]:null;
+      const all=[...document.querySelectorAll('[data-cy="upload-media"]')].filter(e=>!/video|видео/i.test(e.textContent));
+      const shown=all.filter(visible),pool=shown.length?shown:all;
+      const named=pool.filter(e=>/thumbnail|миниатюр|обложк|изображ|image/i.test(e.textContent));
+      if(pool.length===1)return pool[0];
+      if(named.length===1)return named[0];
+      // Несколько похожих кнопок: берём ту, что в поле Featured Image.
+      const featured=named.filter(e=>{for(let p=e.parentElement,n=0;p&&n<6;p=p.parentElement,n++){const l=p.querySelector('label');if(l)return /featured image|изображение записи|миниатюр|обложк/i.test(l.textContent);}return false;});
+      return featured.length===1?featured[0]:null;
+    };
+    let button=null;
+    try{button=await waitFor(coverButton,'кнопка Replace Image или Upload Thumbnail',10000);}
+    catch(e){
+      if(!/Время ожидания истекло/.test(e.message||''))throw e;
+      const seen=[...document.querySelectorAll('[data-cy="replace-media"],[data-cy="upload-media"]')].map(b=>`${b.dataset.cy}:"${b.textContent.trim()}"${visible(b)?'':' (скрыта)'}`).slice(0,8).join(', ')||'нет';
+      throw fail('Не найдена единственная кнопка Replace Image или Upload Thumbnail. Найдены: '+seen+'. Update не нажат.');
     }
-    if(buttons.length!==1)throw fail('Не найдена единственная кнопка Replace Image или Upload Thumbnail. Update не нажат.');
+    const buttons=[button];
+    if(button.dataset.cy==='upload-media')log('info','Обложки у курса нет: используем кнопку «'+button.textContent.trim()+'»',r);
     log('info',`Меняем картинку: поиск img=${key}`,r);guard();buttons[0].click();
     const modal=await waitFor(()=>one('.media-modal',document,false),'окно медиатеки');
     let input=one('#media-search-input',modal,false);
