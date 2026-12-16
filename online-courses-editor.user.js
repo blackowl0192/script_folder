@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         online-courses-editor
 // @namespace    yourcourse.local.tools
-// @version      1.5.0
+// @version      1.5.1
 // @description  Курсы, преподаватели и Enrollments: независимые очереди в едином окне.
 // @match        https://*/wp-admin/*
 // @match        https://*/wp-login.php*
@@ -1802,6 +1802,15 @@
   const norm = s => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   const visible = el => !!el && el.isConnected && el.getClientRects().length > 0 &&
     getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+  // Видимость с учётом родителей: модальные окна часто гаснут через opacity / aria-hidden и остаются в DOM.
+  const reallyShown = el => {
+    if (!visible(el)) return false;
+    for (let a = el; a && a !== document.body; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (Number(cs.opacity) === 0 || a.getAttribute('aria-hidden') === 'true' || a.hasAttribute('inert')) return false;
+    }
+    return true;
+  };
   const byText = (scope, sel, text) => SA(sel, scope).find(e => visible(e) && norm(e.textContent) === norm(text));
   const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
   const shuffle = arr => {
@@ -1886,14 +1895,23 @@
   const nonStop = () => range.continueOnError && !state.test;
   // Курс с ошибкой записывается в список «Ошибки», работа идёт дальше с чистой формы.
   function failCourse(message, kind = 'error') {
+    message = String(message).replace(/[.\s]+$/, '');
     const title = current();
     if (!title) return;
     jobId++;
     const entry = { title, error: String(message).slice(0, 400), kind, count: state.selected, existing: state.existing,
       time: new Date().toISOString(), row: state.index + 1 };
     state.done.push(entry); state.errors.push(entry);
+    state.errStreak = kind === 'error' ? (state.errStreak || 0) + 1 : 0;
     state.index++; state.phase = 'idle'; state.target = 0; state.selected = 0; state.existing = null; state.manualReason = '';
     state.status = state.index < state.titles.length ? 'running' : 'done';
+    if (state.status === 'running' && state.errStreak >= 3) {
+      // Три ошибки подряд почти всегда значат проблему со страницей или сайтом, а не с курсами: не сжигаем весь список.
+      log(`Ошибка: «${title}» — ${message}. Записано во вкладку «Ошибки».`);
+      status('paused', 'Три курса подряд с ошибкой — похоже, проблема не в курсах, а в странице или сайте. Посмотрите «Журнал», затем нажмите «Продолжить».');
+      log('Пауза после трёх ошибок подряд.');
+      return;
+    }
     log(`${kind === 'check' ? 'Проверить' : 'Ошибка'}: «${title}» — ${message}. Записано во вкладку «Ошибки», продолжаю.`);
     if (state.status === 'running') setTimeout(() => location.assign(BASE), 500);
   }
@@ -2339,9 +2357,27 @@
     if (!opener) throw new Error('Не найдена кнопка Add Students.');
     // Если на карточке поиска счётчика не было, берём единственный счётчик выбранного курса в форме.
     if (state.existing == null) { state.existing = courseStudentCounter(document, true); save(); }
+    // Даём окну выбора курса полностью закрыться: клик во время анимации сайт может проигнорировать.
+    await delay(500, id);
     click(opener, 'Add Students');
-    let scope = await waitFor(addStudentsDialog, id, 13000);
-    if (!scope) throw new Error('Не открылось окно выбора студентов.');
+    let scope = await waitFor(addStudentsDialog, id, 12000);
+    if (!scope) {
+      const again = dataButton('add-students', 'button');
+      if (again && reallyShown(again)) {
+        log('Окно выбора студентов не открылось — нажимаю Add Students ещё раз.');
+        click(again, 'Add Students (повтор)');
+        scope = await waitFor(addStudentsDialog, id, 20000);
+      }
+    }
+    if (!scope) {
+      // Подробности для диагностики: что есть на странице в момент ошибки.
+      const submits = SA('button[data-cy="add-students"][type="submit"]');
+      const diag = [`кнопок Add в окне: ${submits.length} (видимых ${submits.filter(visible).length})`,
+        `галочек на странице: ${SA('input[type="checkbox"]').length}`,
+        `открытых окон сайта: ${SA('[role="dialog"], [aria-modal="true"]').filter(visible).length}`,
+        document.hidden ? 'вкладка в фоне/свёрнута' : 'вкладка видима', document.hasFocus() ? 'окно в фокусе' : 'окно без фокуса'];
+      throw new Error('Не открылось окно выбора студентов. ' + diag.join(', '));
+    }
     state.phase = 'select_students';
     const goal = rand(range.min, range.max);
     state.target = goal;
@@ -2412,14 +2448,6 @@
     click(add, 'Add');
     // Окно считается закрытым, если кнопка Add пропала или стала невидимой с учётом родителей
     // (модальное окно часто гаснет через opacity/aria-hidden и остаётся в DOM), либо уже появилась Enroll Now.
-    const reallyShown = el => {
-      if (!visible(el)) return false;
-      for (let a = el; a && a !== document.body; a = a.parentElement) {
-        const cs = getComputedStyle(a);
-        if (Number(cs.opacity) === 0 || a.getAttribute('aria-hidden') === 'true' || a.hasAttribute('inert')) return false;
-      }
-      return true;
-    };
     const isClosed = () => !add.isConnected || !reallyShown(add) || (dialog && (!dialog.isConnected || !reallyShown(dialog))) ||
       (!addStudentsDialog() && !!dataButton('enroll-now'));
     let closed = await waitFor(isClosed, id, 8000);
@@ -2558,6 +2586,7 @@
     if (!title) return;
     if(!Unified.tryClaimEnrollment())return;
     state.done.push({title, count:state.selected, existing:state.existing, enough, time:new Date().toISOString(), manual});
+    state.errStreak = 0;
     state.existing = null;
     state.index++;
     state.phase = 'idle'; state.target = 0; state.selected = 0;
@@ -2636,6 +2665,7 @@
     }
     if (state.status !== 'paused') return;
     if(!Unified.tryClaimEnrollment())return;
+    state.errStreak = 0;
     if (active) status('running');
     else {
       // A paused interrupted operation is restarted on a clean form.
