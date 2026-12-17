@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name        WP Admin Панель для ЧБ
 // @namespace    https://github.com/blackowl0192/script_folder
-// @version      2.0.0
-// @description  Единая панель для WP Admin: добавление юзера в БД, редактирование ордера ЧБ, редактирование ЛОГ. Отдельная вкладка, подсказки по страницам, обновлённый дизайн.
+// @version      2.1.0
+// @description  Единая панель для WP Admin: добавление юзера в БД, редактирование ордера ЧБ, редактирование ЛОГ. Отдельная вкладка, подсказки по страницам, управление сайтами без правки кода.
 // @author       Black Owl
 // @match        *://*/wp-admin/*
 // @updateURL    https://raw.githubusercontent.com/blackowl0192/script_folder/main/wp-admin-tools.user.js
@@ -15,9 +15,10 @@
 
   /************************************************************
    * 0. ДОСТУПНЫЕ САЙТЫ
-   * Скрипт запускается только на этих доменах и только внутри /wp-admin/
+   * Скрипт запускается на встроенных доменах и на сайтах, включённых
+   * вручную через настройки (localStorage), только внутри /wp-admin/.
    ************************************************************/
-  const ALLOWED_DOMAINS = [
+  const DEFAULT_SITES = [
     'easycourses.pro',
     'fastedu.pro',
     'courseplanet.shop',
@@ -86,7 +87,83 @@
   const currentPath = window.location.pathname;
 
   if (!currentPath.includes('/wp-admin/')) return;
-  if (!ALLOWED_DOMAINS.includes(currentHost)) return;
+
+  const EXTRA_SITE_KEY = 'bo_wp_admin_tools_site_enabled';
+  const isDefaultSite = DEFAULT_SITES.includes(currentHost);
+  const isExtraSite = !isDefaultSite && localStorage.getItem(EXTRA_SITE_KEY) === '1';
+
+  if (!isDefaultSite && !isExtraSite) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', showEnableLauncher);
+    } else {
+      showEnableLauncher();
+    }
+    return;
+  }
+
+  function showEnableLauncher() {
+    const id = 'bo-wp-enable-launcher';
+    if (document.getElementById(id)) return;
+
+    const s = document.createElement('style');
+    s.textContent = `
+      #${id} {
+        position: fixed;
+        bottom: 24px;
+        right: 24px;
+        z-index: 999999;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: linear-gradient(135deg, #1a2338 0%, #0e1525 100%);
+        border: 1px solid #38455f;
+        border-radius: 12px;
+        padding: 10px 16px;
+        color: #e8edf5;
+        font: 600 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 4px 20px rgba(0,0,0,.35);
+        transition: transform .15s, box-shadow .15s;
+      }
+      #${id}:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 28px rgba(0,0,0,.45);
+      }
+      #${id} .bo-enable-ico {
+        font-size: 18px;
+        line-height: 1;
+      }
+      #${id} .bo-enable-host {
+        color: #7eb8ff;
+      }
+      #${id} .bo-enable-close {
+        margin-left: 4px;
+        opacity: .5;
+        font-size: 15px;
+        line-height: 1;
+      }
+      #${id} .bo-enable-close:hover {
+        opacity: 1;
+      }
+    `;
+    document.head.appendChild(s);
+
+    const btn = document.createElement('div');
+    btn.id = id;
+    btn.innerHTML = '<span class="bo-enable-ico">🔧</span>'
+      + '<span>Включить <b>WP Admin Tools</b> на <span class="bo-enable-host">' + currentHost + '</span></span>'
+      + '<span class="bo-enable-close" title="Скрыть">×</span>';
+    document.body.appendChild(btn);
+
+    btn.addEventListener('click', function(e) {
+      if (e.target.closest('.bo-enable-close')) {
+        btn.remove();
+        return;
+      }
+      localStorage.setItem(EXTRA_SITE_KEY, '1');
+      location.reload();
+    });
+  }
 
   /************************************************************
    * 1. ОБЩИЕ НАСТРОЙКИ ПАНЕЛИ
@@ -715,6 +792,27 @@
     .bo-help p:last-child { margin-bottom: 0; }
     .bo-help b { color: #e8edf5; }
 
+    .bo-site-info {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #263150;
+    }
+    .bo-site-info h4 {
+      margin: 0 0 4px;
+      font-size: 13px;
+      color: #f3f6fb;
+    }
+    .bo-btn-link {
+      background: none;
+      border: none;
+      color: #ff7b7b;
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+      padding: 0;
+    }
+    .bo-btn-link:hover { color: #ff5252; }
+
     /* Плашка «открыт в отдельной вкладке» */
     #${APP_ID}.bo-remote .bo-body { display: none; }
 
@@ -800,7 +898,7 @@
         <button class="bo-tab" data-tab="log-edit">Редактирование ЛОГ</button>
       </div>
 
-      <div id="bo-status" class="bo-status">Готово. Домен разрешён: ${currentHost}</div>
+      <div id="bo-status" class="bo-status">Готово. ${isExtraSite ? 'Сайт добавлен вручную' : 'Встроенный сайт'}: ${currentHost}</div>
 
       <div class="bo-content">
         <div class="bo-help" id="bo-help">
@@ -810,6 +908,13 @@
           <p><b>Редактирование ЛОГ</b> — на странице журнала (WSAL): создаёт шаблонную запись, меняет IP/дату, дублирует строки, распределяет время.</p>
           <p><b>⧉ Вкладка</b> — открывает панель в отдельной вкладке браузера на весь экран. Пока она открыта, на остальных страницах панель сворачивается в компактную плашку и не мешает.</p>
           <p>Индикатор над разделом подсказывает, открыта ли нужная страница для текущей вкладки.</p>
+          <div class="bo-site-info">
+            <h4>Сайт: ${currentHost}</h4>
+            <p>${isExtraSite
+              ? 'Добавлен вручную. <button class="bo-btn-link" id="bo-site-disable">Отключить на этом сайте</button>'
+              : 'Встроенный (из списка по умолчанию). Чтобы включить скрипт на новом сайте, откройте его <b>/wp-admin/</b> — появится кнопка «Включить».'
+            }</p>
+          </div>
         </div>
 
         <div class="bo-panel active" data-panel="user-db">
@@ -1027,6 +1132,16 @@
   if (helpBtn && helpBox) {
     helpBtn.addEventListener('click', () => {
       helpBox.classList.toggle('active');
+    });
+  }
+
+  const siteDisableBtn = qs('#bo-site-disable', app);
+  if (siteDisableBtn) {
+    siteDisableBtn.addEventListener('click', () => {
+      if (confirm('Отключить WP Admin Tools на ' + currentHost + '? Скрипт перестанет запускаться здесь до повторного включения.')) {
+        localStorage.removeItem(EXTRA_SITE_KEY);
+        location.reload();
+      }
     });
   }
 
