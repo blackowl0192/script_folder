@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name        WP Admin Панель для ЧБ
 // @namespace    https://github.com/blackowl0192/script_folder
-// @version      1.9.24
-// @description  Единая панель для WP Admin: добавление юзера в БД, редактирование ордера ЧБ, редактирование ЛОГ
+// @version      2.1.0
+// @description  Единая панель для WP Admin: добавление юзера в БД, редактирование ордера ЧБ, редактирование ЛОГ. Отдельная вкладка, подсказки по страницам, управление сайтами без правки кода.
 // @author       Black Owl
 // @match        *://*/wp-admin/*
 // @updateURL    https://raw.githubusercontent.com/blackowl0192/script_folder/main/wp-admin-tools.user.js
@@ -15,9 +15,10 @@
 
   /************************************************************
    * 0. ДОСТУПНЫЕ САЙТЫ
-   * Скрипт запускается только на этих доменах и только внутри /wp-admin/
+   * Скрипт запускается на встроенных доменах и на сайтах, включённых
+   * вручную через настройки (localStorage), только внутри /wp-admin/.
    ************************************************************/
-  const ALLOWED_DOMAINS = [
+  const DEFAULT_SITES = [
     'easycourses.pro',
     'fastedu.pro',
     'courseplanet.shop',
@@ -86,17 +87,130 @@
   const currentPath = window.location.pathname;
 
   if (!currentPath.includes('/wp-admin/')) return;
-  if (!ALLOWED_DOMAINS.includes(currentHost)) return;
+
+  const EXTRA_SITE_KEY = 'bo_wp_admin_tools_site_enabled';
+  const isDefaultSite = DEFAULT_SITES.includes(currentHost);
+  const isExtraSite = !isDefaultSite && localStorage.getItem(EXTRA_SITE_KEY) === '1';
+
+  if (!isDefaultSite && !isExtraSite) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', showEnableLauncher);
+    } else {
+      showEnableLauncher();
+    }
+    return;
+  }
+
+  function showEnableLauncher() {
+    const id = 'bo-wp-enable-launcher';
+    if (document.getElementById(id)) return;
+
+    const s = document.createElement('style');
+    s.textContent = `
+      #${id} {
+        position: fixed;
+        bottom: 24px;
+        right: 24px;
+        z-index: 999999;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: linear-gradient(135deg, #1a2338 0%, #0e1525 100%);
+        border: 1px solid #38455f;
+        border-radius: 12px;
+        padding: 10px 16px;
+        color: #e8edf5;
+        font: 600 13px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 4px 20px rgba(0,0,0,.35);
+        transition: transform .15s, box-shadow .15s;
+      }
+      #${id}:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 28px rgba(0,0,0,.45);
+      }
+      #${id} .bo-enable-ico {
+        font-size: 18px;
+        line-height: 1;
+      }
+      #${id} .bo-enable-host {
+        color: #7eb8ff;
+      }
+      #${id} .bo-enable-close {
+        margin-left: 4px;
+        opacity: .5;
+        font-size: 15px;
+        line-height: 1;
+      }
+      #${id} .bo-enable-close:hover {
+        opacity: 1;
+      }
+    `;
+    document.head.appendChild(s);
+
+    const btn = document.createElement('div');
+    btn.id = id;
+    btn.innerHTML = '<span class="bo-enable-ico">🔧</span>'
+      + '<span>Включить <b>WP Admin Tools</b> на <span class="bo-enable-host">' + currentHost + '</span></span>'
+      + '<span class="bo-enable-close" title="Скрыть">×</span>';
+    document.body.appendChild(btn);
+
+    btn.addEventListener('click', function(e) {
+      if (e.target.closest('.bo-enable-close')) {
+        btn.remove();
+        return;
+      }
+      localStorage.setItem(EXTRA_SITE_KEY, '1');
+      location.reload();
+    });
+  }
 
   /************************************************************
    * 1. ОБЩИЕ НАСТРОЙКИ ПАНЕЛИ
    ************************************************************/
   const APP_ID = 'bo-wp-admin-tools';
+  const APP_NAME = 'WP Admin Tools';
   const STORAGE_KEY = 'bo_wp_admin_tools_panel_state_v2';
   const USER_AUTOFILL_DONE_KEY = 'bo_crm_user_autofill_done';
 
+  // --- Режим отдельной вкладки ---
+  // Маркер в URL, по которому новая вкладка понимает, что она «отдельная».
+  const STANDALONE_URL_MARKER = 'bowa';
+  // Флаг в sessionStorage: держит идентичность отдельной вкладки при навигации
+  // внутри неё (sessionStorage копируется из открывающей вкладки один раз).
+  const STANDALONE_SESSION_FLAG = 'bo_wp_admin_tools_standalone';
+  // «Сердцебиение» отдельной вкладки в localStorage (своё на каждый домен),
+  // чтобы остальные вкладки знали, что панель открыта отдельно.
+  const STANDALONE_BEAT_KEY = 'bo_wp_admin_tools_standalone_beat_' + window.location.hostname;
+  const STANDALONE_BEAT_INTERVAL = 2000;
+  const STANDALONE_BEAT_STALE = 6000;
+
   let alreadyAutoFilledUser = false;
   let alreadyRedirectedToEdit = false;
+
+  // Эта вкладка — отдельная?
+  let isStandaloneTab = sessionStorage.getItem(STANDALONE_SESSION_FLAG) === '1';
+  if (!isStandaloneTab) {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get(STANDALONE_URL_MARKER) === 'tab') {
+        isStandaloneTab = true;
+        sessionStorage.setItem(STANDALONE_SESSION_FLAG, '1');
+      }
+    } catch (e) { /* no-op */ }
+  }
+
+  // Убираем маркер из URL, чтобы перезагрузка/навигация не плодила вкладки,
+  // но идентичность отдельной вкладки сохраняется через sessionStorage.
+  if (isStandaloneTab) {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has(STANDALONE_URL_MARKER)) {
+        url.searchParams.delete(STANDALONE_URL_MARKER);
+        window.history.replaceState(window.history.state, document.title, url.href);
+      }
+    } catch (e) { /* no-op */ }
+  }
 
   function loadState() {
     try {
@@ -240,25 +354,26 @@
       position: fixed;
       top: ${savedState.top || 80}px;
       left: ${savedState.left || 80}px;
-      width: ${savedState.width || 560}px;
-      height: ${savedState.height || 500}px;
-      min-width: 390px;
-      min-height: 280px;
-      z-index: 999999;
-      background: #111827;
-      color: #f9fafb;
-      border: 1px solid #374151;
-      border-radius: 14px;
-      box-shadow: 0 14px 42px rgba(0,0,0,0.38);
-      font-family: Arial, sans-serif;
+      width: ${savedState.width || 580}px;
+      height: ${savedState.height || 520}px;
+      min-width: 400px;
+      min-height: 300px;
+      z-index: 2147483000;
+      background: #0f1629;
+      color: #e8edf5;
+      border: 1px solid #2b3650;
+      border-radius: 16px;
+      box-shadow: 0 20px 55px rgba(0,0,0,0.5), 0 2px 8px rgba(0,0,0,0.3);
+      font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+      font-size: 13px;
       resize: both;
       overflow: hidden;
       box-sizing: border-box;
     }
 
     #${APP_ID}.bo-collapsed {
-      height: 48px !important;
-      min-height: 48px;
+      height: 52px !important;
+      min-height: 52px;
       resize: none;
     }
 
@@ -270,7 +385,45 @@
       min-width: 0;
       min-height: 0;
       border-radius: 0;
+      border: 0;
       resize: none;
+    }
+
+    /* Отдельная вкладка: панель во весь экран, контент по центру колонкой */
+    #${APP_ID}.bo-standalone {
+      position: fixed;
+      inset: 0 !important;
+      top: 0 !important;
+      left: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      min-width: 0;
+      min-height: 0;
+      border-radius: 0;
+      border: 0;
+      box-shadow: none;
+      resize: none;
+      background: #0b1120;
+    }
+
+    #${APP_ID}.bo-standalone .bo-header {
+      cursor: default;
+      justify-content: center;
+      position: relative;
+    }
+
+    #${APP_ID}.bo-standalone .bo-header-buttons {
+      position: absolute;
+      right: 14px;
+    }
+
+    #${APP_ID}.bo-standalone .bo-tabs,
+    #${APP_ID}.bo-standalone #bo-status,
+    #${APP_ID}.bo-standalone .bo-content {
+      max-width: 860px;
+      margin-left: auto;
+      margin-right: auto;
+      width: 100%;
     }
 
     #${APP_ID} * {
@@ -278,46 +431,84 @@
     }
 
     .bo-header {
-      height: 48px;
-      background: linear-gradient(135deg, #1f2937, #111827);
+      height: 52px;
+      background: linear-gradient(135deg, #1b2540, #0f1629);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 12px 0 16px;
+      padding: 0 12px 0 18px;
       cursor: move;
-      border-bottom: 1px solid #374151;
+      border-bottom: 1px solid #2b3650;
       user-select: none;
     }
 
     .bo-title {
       font-size: 14px;
-      font-weight: 700;
-      letter-spacing: .2px;
+      font-weight: 800;
+      letter-spacing: .3px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .bo-title .bo-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 0 3px rgba(34,197,94,0.18);
+      flex: none;
+    }
+
+    .bo-title .bo-host {
+      font-size: 11px;
+      font-weight: 600;
+      color: #8ea0bd;
+      letter-spacing: 0;
     }
 
     .bo-header-buttons {
       display: flex;
       gap: 6px;
+      align-items: center;
     }
 
     .bo-icon-btn {
-      width: 28px;
-      height: 28px;
-      border: 1px solid #4b5563;
-      background: #1f2937;
-      color: #f9fafb;
-      border-radius: 8px;
+      min-width: 30px;
+      height: 30px;
+      padding: 0 8px;
+      border: 1px solid #38455f;
+      background: #1a2338;
+      color: #e8edf5;
+      border-radius: 9px;
       cursor: pointer;
       font-size: 14px;
       line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background .15s, border-color .15s;
     }
 
     .bo-icon-btn:hover {
-      background: #374151;
+      background: #273350;
+      border-color: #4b5d7e;
+    }
+
+    .bo-icon-btn.bo-accent {
+      background: #1d4ed8;
+      border-color: #3b82f6;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .bo-icon-btn.bo-accent:hover {
+      background: #2563eb;
     }
 
     .bo-body {
-      height: calc(100% - 48px);
+      height: calc(100% - 52px);
       display: flex;
       flex-direction: column;
     }
@@ -325,70 +516,121 @@
     .bo-tabs {
       display: flex;
       gap: 6px;
-      padding: 10px;
-      background: #111827;
-      border-bottom: 1px solid #374151;
+      padding: 10px 12px;
+      background: #0f1629;
+      border-bottom: 1px solid #2b3650;
     }
 
     .bo-tab {
       flex: 1;
-      min-height: 38px;
-      padding: 8px;
-      border: 1px solid #374151;
-      background: #1f2937;
-      color: #d1d5db;
-      border-radius: 10px;
+      min-height: 40px;
+      padding: 8px 6px;
+      border: 1px solid #2b3650;
+      background: #1a2338;
+      color: #c3cee0;
+      border-radius: 11px;
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
-      line-height: 1.2;
+      line-height: 1.25;
+      transition: background .15s, color .15s, border-color .15s;
     }
 
     .bo-tab:hover {
-      background: #374151;
+      background: #273350;
+      color: #fff;
     }
 
     .bo-tab.active {
-      background: #2563eb;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
       border-color: #3b82f6;
-      color: white;
+      color: #fff;
+      box-shadow: 0 4px 12px rgba(37,99,235,0.35);
     }
 
     .bo-content {
       flex: 1;
       overflow: auto;
       padding: 14px;
-      background: #0f172a;
+      background: #0b1120;
     }
 
     .bo-panel {
       display: none;
+      animation: bo-fade .18s ease;
     }
 
     .bo-panel.active {
       display: block;
     }
 
+    @keyframes bo-fade {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: none; }
+    }
+
+    /* Индикатор нужной страницы */
+    .bo-page-hint {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 12px;
+      line-height: 1.4;
+      padding: 9px 11px;
+      border-radius: 10px;
+      margin-bottom: 12px;
+      border: 1px solid #38455f;
+      background: #15203a;
+      color: #c3cee0;
+    }
+
+    .bo-page-hint .bo-page-ico {
+      flex: none;
+      font-size: 13px;
+      line-height: 1.3;
+    }
+
+    .bo-page-hint.ok {
+      background: rgba(22,101,52,0.18);
+      border-color: #166534;
+      color: #bbf7d0;
+    }
+
+    .bo-page-hint.warn {
+      background: rgba(146,64,14,0.16);
+      border-color: #a16207;
+      color: #fde68a;
+    }
+
+    .bo-page-hint a {
+      color: inherit;
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
     .bo-section {
-      background: #111827;
-      border: 1px solid #374151;
-      border-radius: 12px;
-      padding: 14px;
+      background: #111a30;
+      border: 1px solid #263150;
+      border-radius: 13px;
+      padding: 15px;
       margin-bottom: 12px;
     }
 
     .bo-section-title {
       font-size: 14px;
-      font-weight: 700;
+      font-weight: 800;
       margin-bottom: 10px;
-      color: #f3f4f6;
+      color: #f3f6fb;
+      display: flex;
+      align-items: center;
+      gap: 7px;
     }
 
     .bo-note {
-      font-size: 13px;
-      color: #9ca3af;
-      line-height: 1.45;
-      margin-bottom: 10px;
+      font-size: 12.5px;
+      color: #93a2c0;
+      line-height: 1.5;
+      margin-bottom: 11px;
     }
 
     .bo-grid-2 {
@@ -404,7 +646,7 @@
     }
 
     .bo-btn {
-      padding: 9px 12px;
+      padding: 10px 13px;
       border: 0;
       border-radius: 10px;
       background: #2563eb;
@@ -412,10 +654,15 @@
       cursor: pointer;
       font-weight: 700;
       font-size: 13px;
+      transition: background .15s, transform .05s;
     }
 
     .bo-btn:hover {
       background: #1d4ed8;
+    }
+
+    .bo-btn:active {
+      transform: translateY(1px);
     }
 
     .bo-btn.green {
@@ -435,64 +682,181 @@
     }
 
     .bo-btn.gray {
-      background: #374151;
+      background: #334155;
     }
 
     .bo-btn.gray:hover {
-      background: #4b5563;
+      background: #475569;
     }
 
     .bo-input,
     .bo-textarea {
       width: 100%;
-      background: #020617;
-      color: #f9fafb;
-      border: 1px solid #374151;
+      background: #060b18;
+      color: #f3f6fb;
+      border: 1px solid #2b3650;
       border-radius: 10px;
-      padding: 9px 10px;
+      padding: 10px 11px;
       margin-bottom: 10px;
       outline: none;
       font-size: 13px;
+      transition: border-color .15s, box-shadow .15s;
+    }
+
+    .bo-input:focus,
+    .bo-textarea:focus {
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59,130,246,0.18);
     }
 
     .bo-textarea {
       min-height: 130px;
       resize: vertical;
-      font-family: Consolas, monospace;
+      font-family: "SF Mono", Consolas, monospace;
+      line-height: 1.5;
     }
 
     .bo-label {
       display: block;
       font-size: 12px;
-      color: #d1d5db;
+      color: #c3cee0;
       margin-bottom: 5px;
       font-weight: 700;
     }
 
     .bo-status {
       font-size: 12px;
-      padding: 8px 10px;
+      padding: 9px 12px;
       border-radius: 10px;
       margin: 0 14px 12px 14px;
-      background: #1f2937;
-      color: #d1d5db;
-      border: 1px solid #374151;
+      background: #15203a;
+      color: #c3cee0;
+      border: 1px solid #2b3650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .bo-status::before {
+      content: "ℹ️";
+      font-size: 13px;
+      flex: none;
     }
 
     .bo-status.ok {
       color: #bbf7d0;
       border-color: #166534;
+      background: rgba(22,101,52,0.16);
     }
+
+    .bo-status.ok::before { content: "✅"; }
 
     .bo-status.warn {
       color: #fde68a;
-      border-color: #92400e;
+      border-color: #a16207;
+      background: rgba(146,64,14,0.14);
     }
+
+    .bo-status.warn::before { content: "⚠️"; }
 
     .bo-status.error {
       color: #fecaca;
-      border-color: #991b1b;
+      border-color: #b91c1c;
+      background: rgba(153,27,27,0.16);
     }
+
+    .bo-status.error::before { content: "⛔"; }
+
+    /* Справка */
+    .bo-help {
+      display: none;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #c3cee0;
+      background: #111a30;
+      border: 1px solid #263150;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+
+    .bo-help.active { display: block; }
+
+    .bo-help h4 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      color: #f3f6fb;
+    }
+
+    .bo-help p { margin: 0 0 10px; }
+    .bo-help p:last-child { margin-bottom: 0; }
+    .bo-help b { color: #e8edf5; }
+
+    .bo-site-info {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #263150;
+    }
+    .bo-site-info h4 {
+      margin: 0 0 4px;
+      font-size: 13px;
+      color: #f3f6fb;
+    }
+    .bo-btn-link {
+      background: none;
+      border: none;
+      color: #ff7b7b;
+      font: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+      padding: 0;
+    }
+    .bo-btn-link:hover { color: #ff5252; }
+
+    /* Плашка «открыт в отдельной вкладке» */
+    #${APP_ID}.bo-remote .bo-body { display: none; }
+
+    #${APP_ID}.bo-remote {
+      height: 52px !important;
+      min-height: 52px;
+      width: ${savedState.width || 580}px;
+      resize: none;
+    }
+
+    .bo-remote-pill {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      height: 100%;
+      padding: 0 14px;
+      font-size: 12.5px;
+      color: #c3cee0;
+    }
+
+    #${APP_ID}.bo-remote .bo-remote-pill { display: flex; }
+    #${APP_ID}.bo-remote .bo-header { display: none; }
+
+    .bo-remote-pill .bo-remote-ico {
+      font-size: 15px;
+    }
+
+    .bo-remote-pill .bo-remote-text {
+      flex: 1;
+      line-height: 1.3;
+    }
+
+    .bo-remote-pill button {
+      border: 1px solid #38455f;
+      background: #1a2338;
+      color: #e8edf5;
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .bo-remote-pill button:hover { background: #273350; }
   `;
   document.head.appendChild(style);
 
@@ -506,9 +870,21 @@
   app.id = APP_ID;
 
   app.innerHTML = `
+    <div class="bo-remote-pill">
+      <span class="bo-remote-ico">⧉</span>
+      <span class="bo-remote-text" id="bo-remote-text">Панель открыта в отдельной вкладке браузера.</span>
+      <button id="bo-remote-use-here" title="Вернуть панель на эту страницу">Открыть здесь</button>
+    </div>
+
     <div class="bo-header">
-      <div class="bo-title">WP Admin Tools</div>
+      <div class="bo-title">
+        <span class="bo-dot"></span>
+        <span>WP Admin Tools</span>
+        <span class="bo-host">${currentHost}</span>
+      </div>
       <div class="bo-header-buttons">
+        <button class="bo-icon-btn bo-accent" id="bo-standalone-btn" title="Открыть панель в отдельной вкладке браузера">⧉ Вкладка</button>
+        <button class="bo-icon-btn" id="bo-help-btn" title="Справка по панели">?</button>
         <button class="bo-icon-btn" id="bo-fullscreen-btn" title="Развернуть на весь экран">⛶</button>
         <button class="bo-icon-btn" id="bo-collapse-btn" title="Свернуть">—</button>
         <button class="bo-icon-btn" id="bo-close-btn" title="Закрыть">×</button>
@@ -522,10 +898,27 @@
         <button class="bo-tab" data-tab="log-edit">Редактирование ЛОГ</button>
       </div>
 
-      <div id="bo-status" class="bo-status">Готово. Домен разрешён: ${currentHost}</div>
+      <div id="bo-status" class="bo-status">Готово. ${isExtraSite ? 'Сайт добавлен вручную' : 'Встроенный сайт'}: ${currentHost}</div>
 
       <div class="bo-content">
+        <div class="bo-help" id="bo-help">
+          <h4>Как пользоваться панелью</h4>
+          <p><b>Добавление юзера в БД</b> — на страницах <b>user-new.php</b> / <b>user-edit.php</b>: вставь данные пользователя и нажми «Заполнить».</p>
+          <p><b>Редактирование ордера ЧБ</b> — на странице заказа WooCommerce: меняет товары, дату, PAN, статус и делает очистку ЧБ.</p>
+          <p><b>Редактирование ЛОГ</b> — на странице журнала (WSAL): создаёт шаблонную запись, меняет IP/дату, дублирует строки, распределяет время.</p>
+          <p><b>⧉ Вкладка</b> — открывает панель в отдельной вкладке браузера на весь экран. Пока она открыта, на остальных страницах панель сворачивается в компактную плашку и не мешает.</p>
+          <p>Индикатор над разделом подсказывает, открыта ли нужная страница для текущей вкладки.</p>
+          <div class="bo-site-info">
+            <h4>Сайт: ${currentHost}</h4>
+            <p>${isExtraSite
+              ? 'Добавлен вручную. <button class="bo-btn-link" id="bo-site-disable">Отключить на этом сайте</button>'
+              : 'Встроенный (из списка по умолчанию). Чтобы включить скрипт на новом сайте, откройте его <b>/wp-admin/</b> — появится кнопка «Включить».'
+            }</p>
+          </div>
+        </div>
+
         <div class="bo-panel active" data-panel="user-db">
+          <div class="bo-page-hint" data-hint="user-db"></div>
           <div class="bo-section">
             <div class="bo-section-title">Добавление юзера в БД</div>
             <div class="bo-note">
@@ -543,6 +936,7 @@
         </div>
 
         <div class="bo-panel" data-panel="order-chb">
+          <div class="bo-page-hint" data-hint="order-chb"></div>
           <div class="bo-section">
             <div class="bo-section-title">Товары ордера</div>
             <div class="bo-note">
@@ -581,6 +975,7 @@
         </div>
 
         <div class="bo-panel" data-panel="log-edit">
+          <div class="bo-page-hint" data-hint="log-edit"></div>
           <div class="bo-section">
             <div class="bo-section-title">Редактирование ЛОГ</div>
             <div class="bo-note">
@@ -645,12 +1040,109 @@
       tab.classList.add('active');
       qs(`[data-panel="${target}"]`, app).classList.add('active');
       saveState({ activeTab: target });
+      updatePageHint(target);
     });
   });
+
+  /**
+   * Определяет, открыта ли нужная для вкладки страница wp-admin.
+   * Возвращает { ok, text, linkUrl, linkText }.
+   */
+  function detectPageMatch(target) {
+    const origin = window.location.origin;
+
+    if (target === 'user-db') {
+      const ok = currentPath === '/wp-admin/user-new.php' || currentPath === '/wp-admin/user-edit.php';
+      return ok
+        ? { ok: true, text: 'Вы на странице пользователя — кнопки сработают.' }
+        : {
+            ok: false,
+            text: 'Откройте страницу создания пользователя:',
+            linkUrl: `${origin}/wp-admin/user-new.php`,
+            linkText: 'user-new.php'
+          };
+    }
+
+    if (target === 'order-chb') {
+      const ok = Boolean(
+        qs('#order_line_items') ||
+        qs('.woocommerce-order-data') ||
+        qs('h2.woocommerce-order-data__heading')
+      );
+      return ok
+        ? { ok: true, text: 'Открыт заказ WooCommerce — кнопки сработают.' }
+        : {
+            ok: false,
+            text: 'Откройте нужный заказ в разделе заказов:',
+            linkUrl: `${origin}/wp-admin/admin.php?page=wc-orders`,
+            linkText: 'Список заказов'
+          };
+    }
+
+    if (target === 'log-edit') {
+      const isLogPage = /[?&]page=wsal-auditlog/.test(window.location.search);
+      const hasLogTable = Boolean(qs('.column-crtd, .column-scip, .column-event_type'));
+      const ok = isLogPage || hasLogTable;
+      return ok
+        ? { ok: true, text: 'Открыт журнал активности — кнопки сработают.' }
+        : {
+            ok: false,
+            text: 'Откройте журнал активности (WSAL):',
+            linkUrl: `${origin}/wp-admin/admin.php?page=wsal-auditlog`,
+            linkText: 'Журнал активности'
+          };
+    }
+
+    return { ok: true, text: '' };
+  }
+
+  function updatePageHint(target) {
+    const hint = qs(`.bo-page-hint[data-hint="${target}"]`, app);
+    if (!hint) return;
+
+    const match = detectPageMatch(target);
+    hint.classList.toggle('ok', match.ok);
+    hint.classList.toggle('warn', !match.ok);
+
+    const icon = match.ok ? '✅' : '➜';
+    let html = `<span class="bo-page-ico">${icon}</span><span>${match.text}`;
+    if (!match.ok && match.linkUrl) {
+      html += ` <a href="${match.linkUrl}">${match.linkText}</a>`;
+    }
+    html += '</span>';
+    hint.innerHTML = html;
+  }
+
+  function refreshAllPageHints() {
+    ['user-db', 'order-chb', 'log-edit'].forEach(updatePageHint);
+  }
+
+  refreshAllPageHints();
 
   if (savedState.activeTab) {
     const savedTab = qs(`[data-tab="${savedState.activeTab}"]`, app);
     if (savedTab) savedTab.click();
+  }
+
+  /************************************************************
+   * 5.1 СПРАВКА
+   ************************************************************/
+  const helpBtn = qs('#bo-help-btn', app);
+  const helpBox = qs('#bo-help', app);
+  if (helpBtn && helpBox) {
+    helpBtn.addEventListener('click', () => {
+      helpBox.classList.toggle('active');
+    });
+  }
+
+  const siteDisableBtn = qs('#bo-site-disable', app);
+  if (siteDisableBtn) {
+    siteDisableBtn.addEventListener('click', () => {
+      if (confirm('Отключить WP Admin Tools на ' + currentHost + '? Скрипт перестанет запускаться здесь до повторного включения.')) {
+        localStorage.removeItem(EXTRA_SITE_KEY);
+        location.reload();
+      }
+    });
   }
 
   /************************************************************
@@ -761,6 +1253,8 @@
     app.style.setProperty('z-index', '2147483647', 'important');
 
     if (app.classList.contains('bo-fullscreen')) return;
+    if (app.classList.contains('bo-standalone')) return;
+    if (app.classList.contains('bo-remote')) return;
 
     let rect = app.getBoundingClientRect();
 
@@ -791,6 +1285,144 @@
   setTimeout(ensurePanelVisible, 500);
   setTimeout(ensurePanelVisible, 2000);
   window.addEventListener('resize', ensurePanelVisible);
+
+  /************************************************************
+   * 7.5 ОТДЕЛЬНАЯ ВКЛАДКА
+   ************************************************************/
+  const standaloneBtn = qs('#bo-standalone-btn', app);
+  const remoteUseHereBtn = qs('#bo-remote-use-here', app);
+  const remoteTextEl = qs('#bo-remote-text', app);
+
+  // Уникальный идентификатор этой вкладки, чтобы отличать своё «сердцебиение».
+  const TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  function readStandaloneBeat() {
+    try {
+      const raw = localStorage.getItem(STANDALONE_BEAT_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data.ts !== 'number') return null;
+      if (Date.now() - data.ts > STANDALONE_BEAT_STALE) return null;
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Открыта ли отдельная вкладка в ДРУГОЙ вкладке (не в этой).
+  function standaloneOpenElsewhere() {
+    const beat = readStandaloneBeat();
+    return Boolean(beat && beat.tabId !== TAB_ID);
+  }
+
+  // --- Поведение самой отдельной вкладки ---
+  function initStandaloneTab() {
+    app.classList.add('bo-standalone');
+    app.classList.remove('bo-collapsed', 'bo-fullscreen', 'bo-remote');
+
+    // В отдельной вкладке не нужны «свернуть», «во весь экран» и «ещё одна вкладка».
+    if (standaloneBtn) standaloneBtn.style.display = 'none';
+    if (collapseBtn) collapseBtn.style.display = 'none';
+    if (fullscreenBtn) fullscreenBtn.style.display = 'none';
+    if (closeBtn) {
+      closeBtn.title = 'Закрыть отдельную вкладку';
+      closeBtn.addEventListener('click', () => {
+        try { window.close(); } catch (e) { /* no-op */ }
+      });
+    }
+
+    const baseTitle = `${APP_NAME} · ${currentHost}`;
+    document.title = baseTitle;
+
+    function beat() {
+      try {
+        localStorage.setItem(STANDALONE_BEAT_KEY, JSON.stringify({ tabId: TAB_ID, ts: Date.now() }));
+      } catch (e) { /* no-op */ }
+    }
+    beat();
+    const beatTimer = setInterval(beat, STANDALONE_BEAT_INTERVAL);
+
+    // При закрытии вкладки убираем «сердцебиение», чтобы другие вкладки сразу вернулись.
+    window.addEventListener('beforeunload', () => {
+      clearInterval(beatTimer);
+      try {
+        const current = readStandaloneBeat();
+        if (!current || current.tabId === TAB_ID) {
+          localStorage.removeItem(STANDALONE_BEAT_KEY);
+        }
+      } catch (e) { /* no-op */ }
+    });
+  }
+
+  // --- Поведение обычных вкладок, когда отдельная вкладка открыта ---
+  function applyRemoteState() {
+    if (isStandaloneTab) return;
+
+    const elsewhere = standaloneOpenElsewhere();
+    const isRemote = app.classList.contains('bo-remote');
+
+    if (elsewhere && !isRemote) {
+      app.classList.add('bo-remote');
+      if (remoteTextEl) {
+        remoteTextEl.textContent = `Панель открыта в отдельной вкладке «${APP_NAME} · ${currentHost}». Переключитесь на неё или нажмите «Открыть здесь».`;
+      }
+    } else if (!elsewhere && isRemote) {
+      app.classList.remove('bo-remote');
+      ensurePanelVisible();
+    }
+
+    if (standaloneBtn) {
+      standaloneBtn.disabled = elsewhere;
+      standaloneBtn.style.opacity = elsewhere ? '0.5' : '';
+      standaloneBtn.style.cursor = elsewhere ? 'not-allowed' : '';
+    }
+  }
+
+  function openStandalone() {
+    if (standaloneOpenElsewhere()) {
+      showStatus(`Отдельная вкладка уже открыта — найдите вкладку «${APP_NAME} · ${currentHost}».`, 'warn');
+      return;
+    }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set(STANDALONE_URL_MARKER, 'tab');
+      window.open(url.href, '_blank');
+      showStatus('Открываю панель в отдельной вкладке…', 'ok');
+    } catch (e) {
+      showStatus('Не удалось открыть отдельную вкладку.', 'error');
+    }
+  }
+
+  if (isStandaloneTab) {
+    initStandaloneTab();
+  } else {
+    if (standaloneBtn) standaloneBtn.addEventListener('click', openStandalone);
+
+    // «Открыть здесь» — временно вернуть панель на текущую страницу,
+    // не закрывая отдельную вкладку.
+    let forcedLocalUntil = 0;
+    if (remoteUseHereBtn) {
+      remoteUseHereBtn.addEventListener('click', () => {
+        forcedLocalUntil = Date.now() + 60000;
+        app.classList.remove('bo-remote');
+        ensurePanelVisible();
+      });
+    }
+
+    applyRemoteState();
+    setInterval(() => {
+      if (Date.now() < forcedLocalUntil && standaloneOpenElsewhere()) return;
+      applyRemoteState();
+    }, STANDALONE_BEAT_INTERVAL);
+
+    // Другая вкладка могла открыться/закрыться — реагируем сразу.
+    window.addEventListener('storage', (e) => {
+      if (e.key === STANDALONE_BEAT_KEY) {
+        if (Date.now() < forcedLocalUntil && standaloneOpenElsewhere()) return;
+        applyRemoteState();
+      }
+    });
+  }
 
   /************************************************************
    * 8. ВКЛАДКА 1 — ДОБАВЛЕНИЕ ЮЗЕРА В БД
@@ -1711,6 +2343,14 @@
       return false;
     }
 
+    const existingRows = qsa('tr', tableBody).length;
+    if (existingRows > 0 && !window.confirm(
+      `Создать шаблонную запись? Текущие строки таблицы ЛОГ (${existingRows}) будут удалены и заменены одной записью.`
+    )) {
+      showStatus('Создание шаблонной записи отменено', 'info');
+      return false;
+    }
+
     const siteOrigin = window.location.origin;
 
     // Кнопка всегда пересоздаёт таблицу: удаляет старые строки
@@ -2078,6 +2718,13 @@
       return false;
     }
 
+    if (rows.length > 1 && !window.confirm(
+      `Очистить таблицу и создать ${count} копий первой строки? Остальные текущие строки (${rows.length}) будут удалены.`
+    )) {
+      showStatus('Дублирование отменено', 'info');
+      return false;
+    }
+
     const template = rows[0];
     tableBody.innerHTML = '';
 
@@ -2157,7 +2804,13 @@
     initUserTab();
     initOrderTab();
     initLogTab();
-    console.log('[WP Admin Tools] Панель запущена:', currentHost);
+
+    // Страница админки может догрузиться позже — обновляем индикаторы.
+    refreshAllPageHints();
+    setTimeout(refreshAllPageHints, 800);
+    setTimeout(refreshAllPageHints, 2500);
+
+    console.log('[WP Admin Tools] Панель запущена:', currentHost, isStandaloneTab ? '(отдельная вкладка)' : '');
   }
 
   if (document.readyState === 'loading') {
