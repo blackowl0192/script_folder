@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         steam-site-editor
 // @namespace    https://steambuy.pro/
-// @version      3.1.0
+// @version      3.2.0
 // @description  Steam Site Editor: массово удаляет (Trash), скрывает (Private) или меняет цену (и название) товаров WooCommerce по таблице Excel. Шаблон Excel, проверка «было → станет», тест на 1 товаре, быстрый режим, отдельная вкладка, отчёт.
 // @homepageURL  https://github.com/blackowl0192/script_folder/blob/main/steam-site-editor.user.js
 // @updateURL    https://raw.githubusercontent.com/blackowl0192/script_folder/main/steam-site-editor.user.js
@@ -21,7 +21,7 @@
 
 /*
  * Steam Site Editor — действия с товарами WooCommerce по таблице Excel:
- *   «В корзину» (Move to Trash), «Сделать приватным» (Visibility: Private), «Изменить цену» (Regular price).
+ *   «В корзину» (Move to Trash), «Сделать приватным» (Visibility: Private), «Цена / название» (Regular price и/или post_title).
  *
  * Сайты: список DEFAULT_SITES ниже плюс сайты, добавленные без правки кода —
  * в панели (вкладка «Сайты») или через меню Tampermonkey на wp-admin нужного сайта.
@@ -34,7 +34,7 @@
 (() => {
   'use strict';
   const APP = 'Steam Site Editor';
-  const VERSION = '3.1.0';
+  const VERSION = '3.2.0';
   // === Сайты по умолчанию. Другие сайты включаются без правки кода: вкладка «Сайты» или меню Tampermonkey. ===
   const DEFAULT_SITES = ['keymplace.com', 'playfun.pro', 'prime2key.com', 'digitplaystore.com',
     'googolsell.com', 'steambuy.pro', 'ggmarket.pro'];
@@ -136,6 +136,9 @@
   let draftAction=sessionStorage.getItem(PREFIX+':ui:action')||(ACTIONS.includes(state.action)?state.action:'');
   if(!ACTIONS.includes(draftAction))draftAction='';
   let draftClearSale=sessionStorage.getItem(PREFIX+':ui:clearSale')!=='0';
+  // «Цена / название»: what to change. The name switch follows the file (on when a name column is found) until toggled.
+  let draftDoPrice=sessionStorage.getItem(PREFIX+':ui:doPrice')!=='0';
+  let draftDoName=false;
   let busy = false, moving = false, timer = null, heartbeat = null, expanded = false, dragging = null;
   let renderTimer = null, checkJob = null, remote = null, peek = false;
   const fastActive=new Map();
@@ -143,7 +146,7 @@
   const labels = {pending:'Ожидает', opening:'Открытие', deleting:'Удаляется',
     saving:'Сохранение', verifying:'Проверка',done:'Выполнено',
     not_found:'Не найден', failed:'Ошибка', unconfirmed:'Не подтверждено', skipped:'Пропущен'};
-  const ACTION_LABELS = {trash:'В корзину (Move to Trash)', private:'Сделать приватным', price:'Изменить цену (Regular price)'};
+  const ACTION_LABELS = {trash:'В корзину (Move to Trash)', private:'Сделать приватным', price:'Изменить цену / название'};
   const actionName = action => ACTION_LABELS[action] || 'Не выбрано';
   const rowLabel = r => r.status==='done'
     ? (r.action==='private'?'Приватный':r.action==='price'?'Цена изменена':'В корзине')
@@ -467,48 +470,87 @@
       if(state.running)schedule(Math.max(500,Number(state.settings.delay)*1000));
     }
   }
-  // Common action: set WooCommerce Regular price from the Excel row.
-  // Sale price is cleared only when the queue was imported with «Очищать Sale price».
+  // Common action «Цена / название»: Regular price and/or product title from the Excel row.
+  // Sale price is cleared only when the price is changed and «Очищать Sale price» was on at import.
+  const doesPrice=r=>r.setPrice!==false;
+  const doesSale=r=>doesPrice(r)&&r.clearSale!==false;
+  const doesName=r=>!!titleText(r.newName);
+  // Human-readable summary of what a price/name row has changed.
+  function priceDoneText(row){
+    const parts=[];
+    if(doesPrice(row))parts.push('Regular price: '+(row.before||'(пусто)')+' → '+(row.after||row.price));
+    if(doesSale(row))parts.push('Sale price очищена'+(row.saleBefore?' (была '+row.saleBefore+')':''));
+    if(doesName(row))parts.push(sameTitle(row.nameBefore,row.newName)?'название уже было «'+titleText(row.newName)+'»':
+      'название: «'+(row.nameBefore||'(пусто)')+'» → «'+(row.nameAfter||titleText(row.newName))+'»');
+    return parts.join('; ')+'.';
+  }
+  // Compare the current editor values with the task. Returns {noop, value, sep}.
+  function priceCompare(row,regular,sale,title,doc){
+    let regularMatches=!doesPrice(row);
+    if(doesPrice(row)){
+      try{regularMatches=parseRegularPrice(regular).cents===row.cents;}
+      catch{/* An empty or unusual old price can still be replaced. */}
+    }
+    const saleMatches=!doesSale(row)||!clean(sale);
+    const nameMatches=!doesName(row)||sameTitle(title,row.newName);
+    const sep=priceDecimal(doc);
+    return {noop:regularMatches&&saleMatches&&nameMatches,nameMatches,sep,
+      value:doesPrice(row)?formatPrice(row.cents,sep||','):''};
+  }
+  function unchangedText(row){
+    const parts=[];
+    if(doesPrice(row))parts.push('Regular price уже '+(row.before||row.price));
+    if(doesSale(row))parts.push('Sale price пустая');
+    if(doesName(row))parts.push('название уже «'+titleText(row.newName)+'»');
+    const text=parts.join(', ');
+    return text.charAt(0).toUpperCase()+text.slice(1)+'. Update не требуется.';
+  }
+  function planText(row,cmp){
+    const parts=[];
+    if(doesPrice(row))parts.push('Regular price '+(row.before||'(пусто)')+' → '+cmp.value+
+      ' (разделитель копеек: «'+(cmp.sep||'не найден, запятая')+'»)');
+    if(doesSale(row))parts.push('Sale price '+(row.saleBefore||'(пусто)')+' → (пусто)');
+    else if(doesPrice(row))parts.push('Sale price не меняется');
+    if(doesName(row)&&!cmp.nameMatches)parts.push('название «'+(row.nameBefore||'(пусто)')+'» → «'+titleText(row.newName)+'»');
+    if(!doesPrice(row))parts.push('цена не меняется');
+    return parts.join('; ')+'.';
+  }
+  function rowTaskError(row){
+    if(doesPrice(row)&&(!Number.isSafeInteger(row.cents)||!row.price))
+      return 'Для товара ID '+row.id+' отсутствует корректная цена из Excel.';
+    if(!doesPrice(row)&&!doesName(row))return 'Для товара ID '+row.id+' нет ни цены, ни нового названия.';
+    return '';
+  }
   function applyPrice(row) {
-    const clearSale=row.clearSale!==false;
+    const setPrice=doesPrice(row),clearSale=doesSale(row),newName=doesName(row)?titleText(row.newName):'';
     const input=document.querySelector('#_regular_price');
     const sale=document.querySelector('#_sale_price');
     const update=document.querySelector('#publish');
-    const newName=titleText(row.newName);
     const title=newName?document.querySelector('#title'):null;
-    if(!input || !update || (clearSale&&!sale))
-      return finalize(row,'failed','Не найдено поле Regular price'+(clearSale?', Sale price':'')+' или кнопка Update.');
+    if(!update)return finalize(row,'failed','Не найдена кнопка Update.');
+    if(setPrice&&!input || clearSale&&!sale)
+      return finalize(row,'failed','Не найдено поле Regular price'+(clearSale?' / Sale price':'')+'.');
     if(newName&&(!title||title.name!=='post_title'||title.disabled))
-      return finalize(row,'failed','Не найдено редактируемое поле названия (post_title); цена и название не менялись.');
-    if(input.name!=='_regular_price'||(sale&&sale.name!=='_sale_price'))
+      return finalize(row,'failed','Не найдено редактируемое поле названия (post_title); товар не менялся.');
+    if(setPrice&&input.name!=='_regular_price'||(clearSale&&sale.name!=='_sale_price'))
       return finalize(row,'failed','Поля цен не совпадают с ожидаемыми WooCommerce _regular_price / _sale_price.');
-    if(input.disabled||(clearSale&&sale.disabled)||update.disabled)
+    if(setPrice&&input.disabled||(clearSale&&sale.disabled)||update.disabled)
       return finalize(row,'failed','Поле цены или кнопка Update недоступны (disabled).');
     const label=clean(update.value||update.textContent);
     if(!/^(?:update|обновить)$/i.test(label))
       return finalize(row,'failed','Ожидалась кнопка Update, но найдена «'+(label||'неизвестно')+'».');
-    if(!Number.isSafeInteger(row.cents)||!row.price)
-      return finalize(row,'failed','Для товара ID '+row.id+' отсутствует корректная цена из Excel.');
-    row.before=clean(input.value);
+    const taskError=rowTaskError(row);
+    if(taskError)return finalize(row,'failed',taskError);
+    row.before=clean(input?.value);
     row.saleBefore=clean(sale?.value);
     if(newName)row.nameBefore=clean(title.value);
-    const nameMatches=!newName||sameTitle(row.nameBefore,newName);
-    let regularMatches=false;
-    try{regularMatches=parseRegularPrice(row.before).cents===row.cents;}
-    catch{/* An empty or unusual old price can still be replaced. */}
-    if(regularMatches && (!clearSale || !row.saleBefore) && nameMatches){
+    const cmp=priceCompare(row,row.before,row.saleBefore,row.nameBefore,document);
+    if(cmp.noop){
       row.after=row.before;row.saleAfter=row.saleBefore;
       if(newName)row.nameAfter=row.nameBefore;
-      return finalize(row,'unchanged','Regular price уже '+row.price+
-        (clearSale?', Sale price пустая':'')+(newName?', название уже «'+newName+'»':'')+'. Update не требуется.');
+      return finalize(row,'unchanged',unchangedText(row));
     }
-    const sep=priceDecimal(document);
-    const value=formatPrice(row.cents,sep||',');
-    log('info','ID '+row.id+': Regular price '+(row.before||'(пусто)')+' → '+value+
-      (clearSale?'; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто)':'; Sale price не меняется')+
-      '. Разделитель копеек на сайте: «'+(sep||'не найден, используется запятая')+'».',row);
-    if(newName&&!nameMatches)
-      log('info','ID '+row.id+': название «'+(row.nameBefore||'(пусто)')+'» → «'+newName+'».',row);
+    log('info','ID '+row.id+': '+planText(row,cmp),row);
     try {
       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
       const put=(el,v)=>{
@@ -516,28 +558,29 @@
         el.dispatchEvent(new Event('input',{bubbles:true}));
         el.dispatchEvent(new Event('change',{bubbles:true}));
       };
-      put(input,value);
+      if(setPrice)put(input,cmp.value);
       if(clearSale)put(sale,'');
-      if(newName&&!nameMatches){
+      if(newName&&!cmp.nameMatches){
         put(title,newName);
         // Hide the "Enter title here" placeholder label like WordPress does on typing.
         document.querySelector('#title-prompt-text')?.classList.add('screen-reader-text');
         if(!sameTitle(title.value,newName))
           throw new Error('Название после ввода «'+clean(title.value)+'», ожидалось «'+newName+'».');
       }
-      if(parseRegularPrice(input.value).cents!==row.cents)
-        throw new Error('Regular price после ввода содержит '+clean(input.value)+', ожидалось '+value+'.');
+      if(setPrice&&parseRegularPrice(input.value).cents!==row.cents)
+        throw new Error('Regular price после ввода содержит '+clean(input.value)+', ожидалось '+cmp.value+'.');
       if(clearSale&&clean(sale.value)!=='')
         throw new Error('Sale price не очистилась перед Update: '+clean(sale.value)+'.');
     }catch(e){
-      return finalize(row,'failed','Не удалось ввести цену'+(newName?' / название':'')+': '+String(e?.message||e));
+      return finalize(row,'failed','Не удалось ввести '+(setPrice?'цену':'название')+': '+String(e?.message||e));
     }
     // Save checkpoint BEFORE Update, do not automatically submit twice.
     state.phase='verify-price';
     state.pending={id:row.id,action:'price',pageInstance:PAGE_INSTANCE,at:now()};
-    row.status='saving';row.message='Цена введена'+(clearSale?', Sale price очищена':'')+
-      (newName&&!nameMatches?', название заменено':'')+'; нажимаем Update.';
-    log('info','ID '+row.id+': нажимаем Update. Regular '+value+(clearSale?'; Sale price пустая.':'.'),row);
+    row.status='saving';
+    row.message=[setPrice?'Цена введена':'',clearSale?'Sale price очищена':'',
+      newName&&!cmp.nameMatches?'название заменено':''].filter(Boolean).join(', ')+'; нажимаем Update.';
+    log('info','ID '+row.id+': нажимаем Update.',row);
     try{update.click();}
     catch(e){
       return finalize(row,'unconfirmed','Update вызвал ошибку: '+String(e?.message||e)+
@@ -548,41 +591,34 @@
         state.phase==='verify-price'&&!busy&&!moving)verifyPrice(row);
     },4000);
   }
-  // Read saved prices from an editor page and decide whether the task is fulfilled.
+  // Read saved values from an editor page and decide whether the task is fulfilled.
   function priceResult(row,doc){
-    const clearSale=row.clearSale!==false;
+    const setPrice=doesPrice(row),clearSale=doesSale(row),newName=doesName(row)?titleText(row.newName):'';
     const regular=doc.querySelector('#_regular_price'),sale=doc.querySelector('#_sale_price');
+    const titleField=doc.querySelector('#title,input[name="post_title"]');
     row.after=clean(regular?.value);
     row.saleAfter=clean(sale?.value);
-    if(!regular||(clearSale&&!sale))
+    if(newName)row.nameAfter=clean(titleField?.value);
+    if(setPrice&&!regular||clearSale&&!sale)
       return {confirmed:false,reason:'не найдены сохранённые поля Regular price / Sale price'};
-    const newName=titleText(row.newName);
-    const titleField=newName?doc.querySelector('#title,input[name="post_title"]'):null;
-    if(newName){
-      if(!titleField)return {confirmed:false,reason:'не найдено сохранённое поле названия'};
-      row.nameAfter=clean(titleField.value);
+    if(newName&&!titleField)return {confirmed:false,reason:'не найдено сохранённое поле названия'};
+    let regularMatches=!setPrice;
+    if(setPrice){
+      try{regularMatches=parseRegularPrice(row.after).cents===row.cents;}
+      catch{/* field is empty or malformed */}
     }
     const nameMatches=!newName||sameTitle(row.nameAfter,newName);
-    let regularMatches=false;
-    try{regularMatches=parseRegularPrice(row.after).cents===row.cents;}
-    catch{/* field is empty or malformed */}
     if(regularMatches&&(!clearSale||row.saleAfter==='')&&nameMatches)
-      return {confirmed:true,detail:'Regular price: '+row.after+(clearSale?'; Sale price пустая':'')+
-        (newName?'; название «'+row.nameAfter+'»':'')};
+      return {confirmed:true,detail:priceDoneText(row)};
     const problems=[];
     if(!regularMatches)problems.push('Regular price ожидалась '+row.price+', получено '+(row.after||'пусто'));
     if(clearSale&&row.saleAfter!=='')problems.push('Sale price должна быть пустой, получено '+row.saleAfter);
     if(!nameMatches)problems.push('название ожидалось «'+newName+'», получено «'+(row.nameAfter||'пусто')+'»');
     return {confirmed:false,reason:problems.join('; ')};
   }
-  function nameDone(row){
-    if(!titleText(row.newName))return '';
-    return sameTitle(row.nameBefore,row.newName)?'; название уже было «'+titleText(row.newName)+'»':
-      '; название: «'+(row.nameBefore||'(пусто)')+'» → «'+(row.nameAfter||titleText(row.newName))+'»';
-  }
   async function verifyPrice(row) {
     if(busy)return;
-    busy=true;row.status='verifying';row.message='Проверяем сохранённую цену после Update.';
+    busy=true;row.status='verifying';row.message='Проверяем сохранённые данные после Update.';
     persist();
     try{
       const usePage=!!(state.pending?.pageInstance &&
@@ -595,19 +631,16 @@
       if(id!==row.id||type!=='product')
         throw new Error('После Update открыта другая карточка (ID '+id+', тип '+type+').');
       const result=priceResult(row,doc);
-      log('info','ID '+row.id+': после Update Regular price='+(row.after||'(пусто)')+
-        (row.newName?'; название=«'+(row.nameAfter||'')+'»':'')+
-        ' (ожидалась '+row.price+'); Sale price='+(row.saleAfter||'(пусто)')+
+      log('info','ID '+row.id+': после Update'+(doesPrice(row)?' Regular price='+(row.after||'(пусто)')+
+        ' (ожидалась '+row.price+'); Sale price='+(row.saleAfter||'(пусто)'):'')+
+        (doesName(row)?'; название=«'+(row.nameAfter||'')+'»':'')+
         '; источник: '+(usePage?'загруженный редактор':'один контрольный запрос')+'.',row);
-      if(result.confirmed)
-        return finalize(row,'done','Regular price: '+(row.before||'(пусто)')+
-          ' → '+row.after+(row.clearSale!==false?'; Sale price очищена'+
-          (row.saleBefore?' (была '+row.saleBefore+')':''):'')+nameDone(row)+'.');
-      return finalize(row,'unconfirmed','После Update цена не соответствует заданию: '+result.reason+
+      if(result.confirmed)return finalize(row,'done',priceDoneText(row));
+      return finalize(row,'unconfirmed','После Update товар не соответствует заданию: '+result.reason+
         '. Повторный Update не выполняется.');
     }catch(e){
       const msg=String(e?.message||e);
-      finalize(row,'unconfirmed','Не удалось подтвердить цену после Update: '+msg+
+      finalize(row,'unconfirmed','Не удалось подтвердить сохранение после Update: '+msg+
         '. Повторного Update не будет.');
       if(/сессия|войти|авторизац/i.test(msg)){
         state.running=false;state.paused=true;persist();release();
@@ -818,9 +851,12 @@
     }
     state.phase='open';openProduct(row);
   }
-  function renameNote(){
-    const n=state.rows.filter(r=>r.status==='pending'&&titleText(r.newName)).length;
-    return '<br>Название из Excel: <b>'+(n?'заменяется у '+n+' товаров':'не меняется')+'</b>';
+  function priceNote(){
+    const pending=state.rows.filter(r=>r.status==='pending');
+    const prices=pending.filter(doesPrice).length,names=pending.filter(doesName).length;
+    return '<p>Цена: <b>'+(prices?'меняется у '+prices+' товаров':'не меняется')+'</b>'+
+      (prices?'<br>Sale price: <b>'+(state.clearSale?'будет очищена':'не меняется')+'</b>':'')+
+      '<br>Название: <b>'+(names?'меняется у '+names+' товаров':'не меняется')+'</b></p>';
   }
   function processedCount(){return state.rows.filter(r=>TERMINAL.has(r.status)).length;}
   async function start(one=false) {
@@ -832,9 +868,8 @@
     const pendingAction=state.pending?.action || (state.pending && ['verify','verifying','deleting'].includes(state.phase)?'trash':'');
     const selected=clean(state.action);
     if(!ACTIONS.includes(selected)&&!pendingAction)return toast('У очереди не выбрано действие. Загрузите Excel заново.');
-    if(selected==='price' && state.rows.some(r=>r.status==='pending' &&
-      (!r.price || !Number.isSafeInteger(r.cents))))
-      return toast('В очереди нет подготовленных цен. Загрузите Excel заново с колонкой цены.');
+    if(selected==='price' && state.rows.some(r=>r.status==='pending' && rowTaskError(r)))
+      return toast('В очереди есть товары без корректной цены или названия. Загрузите Excel заново.');
     const resuming=state.index>=0&&!!current()&&!TERMINAL.has(current().status)&&
       !(current().status==='pending'&&['open','idle'].includes(state.phase));
     if(!resuming){
@@ -846,7 +881,7 @@
         html:'<p>Сайт: <b>'+esc(DOMAIN)+'</b><br>Действие: <b>'+esc(actionName(selected))+'</b><br>'+
           (one?'Товар: <b>'+esc(first.foundName||'ID '+first.id)+'</b><br><small>'+esc(first.productLink)+'</small>':
             'Товаров к обработке: <b>'+count+'</b>')+'</p>'+
-          (selected==='price'?'<p>Sale price: <b>'+(state.clearSale?'будет очищена':'не меняется')+'</b>'+renameNote()+'</p>':'')+
+          (selected==='price'?priceNote():'')+
           (!one&&!state.tested?'<p class="warn">Вы ещё не делали тест на одном товаре. Рекомендуем сначала нажать «Тест: 1 товар».</p>':'')+
           '<p><small>Режим: совместимый — эта вкладка будет сама открывать карточки товаров. Не закрывайте её до конца.</small></p>'});
       if(!ok)return;
@@ -908,7 +943,7 @@
   }
   const headerKey = x => normalized(x).replace(/[\s\-]+/g,'_');
   const NAME_HEADERS=['name','title','post_title','product_name','new_name','название','новое_название','название_товара','наименование'];
-  let nameTouched=false; // user picked the name column by hand for the current file
+  let nameTouched=false; // user changed the name switch/column by hand for the current file
   const LINK_HEADERS=['product_link','link','url','ссылка','ссылка_на_товар'];
   const ID_HEADERS=['id','product_id','post_id','id_товара','ид','товар_id'];
   // product_link wins; otherwise a plain ID column is turned into an editor link.
@@ -931,10 +966,8 @@
   }
   function fillMapping() {
     const isPrice=draftAction==='price';
-    $('#priceColumnWrap').classList.toggle('hidden',!isPrice);
-    $('#priceColumn').classList.toggle('hidden',!isPrice);
-    $('#nameColumnWrap').classList.toggle('hidden',!isPrice);
-    $('#nameColumn').classList.toggle('hidden',!isPrice);
+    $('#priceColumnWrap').classList.toggle('hidden',!isPrice||!draftDoPrice);
+    $('#priceColumn').classList.toggle('hidden',!isPrice||!draftDoPrice);
     if(!book){
       excelColumn=-1;priceColumn=-1;nameColumn=-1;
       $('#load').disabled=true;
@@ -956,22 +989,27 @@
       suggested>=0?suggested:(head.length===2&&col>=0?1-col:-1);
     if(selected===col)selected=-1;
     select.value=selected>=0?String(selected):'';
-    priceColumn=selected;
+    priceColumn=isPrice&&draftDoPrice?selected:-1;
     const nameSelect=$('#nameColumn'),previousName=nameSelect.value;
-    nameSelect.innerHTML='<option value="">Не менять название</option>'+
+    nameSelect.innerHTML='<option value="">Выберите колонку с названием...</option>'+
       head.map((h,i)=>'<option value="'+i+'">'+esc(h||'Колонка '+(i+1))+'</option>').join('');
     const nameSuggested=head.map(headerKey).findIndex(h=>NAME_HEADERS.includes(h));
-    let nameSelected=nameTouched?(previousName!==''&&head[Number(previousName)]!==undefined?Number(previousName):-1):
-      nameSuggested;
-    if(nameSelected===col||nameSelected===selected)nameSelected=-1;
+    let nameSelected=previousName!==''&&head[Number(previousName)]!==undefined?Number(previousName):nameSuggested;
+    if(nameSelected===col||(draftDoPrice&&nameSelected===selected))nameSelected=-1;
     nameSelect.value=nameSelected>=0?String(nameSelected):'';
-    nameColumn=isPrice?nameSelected:-1;
+    if(!nameTouched)draftDoName=nameSuggested>=0&&nameSelected>=0;
+    nameColumn=isPrice&&draftDoName?nameSelected:-1;
+    $('#doName').checked=draftDoName;
+    $('#nameColumnWrap').classList.toggle('hidden',!isPrice||!draftDoName);
+    $('#nameColumn').classList.toggle('hidden',!isPrice||!draftDoName);
     const body=rows.slice(1).filter(r=>r.some(c=>clean(c)));
     $('#preview').innerHTML=col<0?'<span class="bad">В первой строке Excel нужен заголовок product_link или ID. Скачайте шаблон — там всё уже подписано.</span>':
       '<b>Строк с данными: '+body.length+'.</b> Первые строки:<br>'+
       rows.slice(1,6).map((r,i)=>'Строка '+(i+2)+': '+esc(clean(linkCell(rows,i+1,col)))+
-        (isPrice?' · цена <b>'+esc(clean(r[selected])||'—')+'</b>'+
-          (nameColumn>=0?' · название <b>'+esc(clean(r[nameColumn])||'не меняется')+'</b>':''):'')).join('<br>');
+        (isPrice&&priceColumn>=0?' · цена <b>'+esc(clean(r[priceColumn])||'не меняется')+'</b>':'')+
+        (isPrice&&nameColumn>=0?' · название <b>'+esc(clean(r[nameColumn])||'не меняется')+'</b>':'')).join('<br>')+
+      (isPrice&&!draftDoPrice&&!draftDoName?'<br><span class="bad">Отметьте, что менять: цену, название или оба.</span>':'')+
+      (isPrice&&draftDoName&&nameColumn<0?'<br><span class="bad">Выберите колонку с новым названием.</span>':'');
     render();
   }
 
@@ -996,28 +1034,36 @@
     if(col<0)return toast('В первой строке Excel нужна колонка product_link или ID.');
     columnKind=kind;
     const isPrice=draftAction==='price',chosenPrice=$('#priceColumn').value;
-    const pc=isPrice && chosenPrice!==''?Number(chosenPrice):-1;
-    if(isPrice&&(pc<0||pc===col||!Number.isInteger(pc)))
+    const doPrice=isPrice&&draftDoPrice,doName=isPrice&&draftDoName;
+    if(isPrice&&!doPrice&&!doName)return toast('Отметьте, что менять: цену, название или оба.');
+    const pc=doPrice && chosenPrice!==''?Number(chosenPrice):-1;
+    if(doPrice&&(pc<0||pc===col||!Number.isInteger(pc)))
       return toast('Для изменения цены выберите колонку с ценой.');
     const chosenName=$('#nameColumn').value;
-    const nc=isPrice&&chosenName!==''?Number(chosenName):-1;
+    const nc=doName&&chosenName!==''?Number(chosenName):-1;
+    if(doName&&(nc<0||!Number.isInteger(nc)))return toast('Для замены названия выберите колонку с названием.');
     if(nc>=0&&(nc===col||nc===pc))
       return toast('Колонка названия не может совпадать с колонкой товаров или цены.');
     const seen=new Set(),rows=[];
     for(let i=1;i<data.length;i++){
       const raw=clean(linkCell(data,i,col,kind));
-      if(!raw && !(isPrice&&clean(data[i]?.[pc])))continue;
+      if(!raw && !(pc>=0&&clean(data[i]?.[pc])) && !(nc>=0&&clean(data[i]?.[nc])))continue;
+      const rawPrice=pc>=0?clean(data[i]?.[pc]):'';
+      // With both switches on, an empty price cell means «only the name» for this row.
+      const setPrice=doPrice&&!(doName&&!rawPrice&&clean(data[i]?.[nc]));
       const row={excelRow:i+1,productLink:raw,id:'',name:'',status:'pending',
-        message:'',foundName:'',wpPostId:'',finished:'',action:draftAction,clearSale:draftClearSale,
-        rawPrice:isPrice?clean(data[i]?.[pc]):'',price:'',cents:null,before:'',after:'',
+        message:'',foundName:'',wpPostId:'',finished:'',action:draftAction,
+        setPrice:isPrice?setPrice:undefined,clearSale:setPrice&&draftClearSale,
+        rawPrice,price:'',cents:null,before:'',after:'',
         newName:nc>=0?titleText(data[i]?.[nc]):'',nameBefore:'',nameAfter:''};
       try{
         const p=parseProductLink(raw);
         row.productLink=p.url;row.id=p.id;
-        if(isPrice){
+        if(isPrice&&setPrice){
           const result=parseRegularPrice(row.rawPrice);
           row.price=result.value;row.cents=result.cents;
         }
+        if(isPrice&&!setPrice&&!row.newName)throw new Error('Пустая ячейка названия — менять нечего.');
         if(seen.has(row.id))throw new Error('Дубликат: товар ID '+row.id+' уже есть выше в файле.');
         seen.add(row.id);
       }catch(e){row.status='skipped';row.message=e.message;}
@@ -1030,7 +1076,8 @@
       html:'<p>Сейчас в очереди <b>'+state.rows.length+'</b> товаров (файл «'+esc(state.filename)+'»). Её результаты и журнал будут заменены.</p><p>Если нужен отчёт по ней — сначала нажмите «↓ Отчёт Excel».</p>'}))return;
     if(!canEdit())return;
     const chosenSettings={...state.settings};
-    state=defaults();state.action=draftAction;state.clearSale=draftClearSale;
+    state=defaults();state.action=draftAction;state.clearSale=doPrice&&draftClearSale;
+    state.doPrice=doPrice;state.doName=doName;
     state.settings=Object.assign(state.settings,chosenSettings);state.filename=fileName;state.sheet=book.SheetNames[Number($('#sheet').value)];state.rows=rows;
     for(const r of rows){
       if(r.status!=='skipped')continue;
@@ -1039,8 +1086,8 @@
     }
     if(state.logs.length>MAX_LOGS)state.logs.splice(0,state.logs.length-MAX_LOGS);
     log('info','Импорт '+fileName+': '+rows.length+' строк, к обработке '+good+', пропущено '+(rows.length-good)+'. Действие: '+actionName(state.action)+
-      (isPrice?'; Sale price '+(state.clearSale?'очищается':'не меняется')+
-        '; новое название: '+(nc>=0?rows.filter(r=>r.status==='pending'&&r.newName).length+' товаров (колонка «'+clean(data[0]?.[nc])+'»)':'не меняется'):'')+'.');
+      (isPrice?'; цена: '+(doPrice?'колонка «'+clean(data[0]?.[pc])+'», Sale price '+(state.clearSale?'очищается':'не меняется'):'не меняется')+
+        '; название: '+(doName?'колонка «'+clean(data[0]?.[nc])+'»':'не меняется'):'')+'.');
     filter='all';$('#filter').value='all';
     sessionStorage.setItem(PREFIX+':ui:filter','all');
     setTab('queue');
@@ -1109,8 +1156,9 @@
     const c=r.check;if(!c||c.missing||c.error)return false;
     if(r.action==='trash')return c.status==='trash';
     if(r.action==='private')return c.status==='private';
-    let same=false;try{same=parseRegularPrice(c.regular).cents===r.cents;}catch{}
-    return same&&(r.clearSale===false||!c.sale)&&(!titleText(r.newName)||sameTitle(c.title,r.newName));
+    let same=!doesPrice(r);
+    if(!same){try{same=parseRegularPrice(c.regular).cents===r.cents;}catch{}}
+    return same&&(!doesSale(r)||!c.sale)&&(!doesName(r)||sameTitle(c.title,r.newName));
   }
   function checkText(r){
     const c=r.check;if(!c)return '';
@@ -1122,11 +1170,13 @@
     else if(r.action==='private')text=c.status==='private'?'Уже приватный — изменений не будет':
       c.status==='trash'?'<span class="bad">Товар в корзине — сделать приватным нельзя</span>':'Сейчас: '+st+' → <b>приватный</b>';
     else{
-      const clearSale=r.clearSale!==false,newName=titleText(r.newName);
+      const newName=doesName(r)?titleText(r.newName):'';
       const nameChange=newName&&!sameTitle(c.title,newName);
-      text=checkNoop(r)?'Цена уже '+esc(c.regular)+(newName?', название уже такое':'')+' — изменений не будет':
-        'Цена: '+esc(c.regular||'пусто')+' → <b>'+esc(formatPrice(r.cents,c.sep||','))+'</b>'+
-        (c.sale?(clearSale?' · скидка '+esc(c.sale)+' → <b>убрать</b>':' · скидка '+esc(c.sale)+' остаётся'):'')+
+      if(checkNoop(r))text=(doesPrice(r)?'Цена уже '+esc(c.regular)+(newName?', название уже такое':''):'Название уже такое')+
+        ' — изменений не будет';
+      else text=(doesPrice(r)?'Цена: '+esc(c.regular||'пусто')+' → <b>'+esc(formatPrice(r.cents,c.sep||','))+'</b>'+
+          (c.sale?(doesSale(r)?' · скидка '+esc(c.sale)+' → <b>убрать</b>':' · скидка '+esc(c.sale)+' остаётся'):''):
+          'Цена не меняется ('+esc(c.regular||'пусто')+')')+
         (nameChange?'<br>Название: '+esc(c.title||'пусто')+' → <b>'+esc(newName)+'</b>':'');
     }
     return '<small class="checkText">'+text+'</small>';
@@ -1150,7 +1200,7 @@
     };
     add('Все товары',state.rows);
     add('Удалено',state.rows.filter(r=>r.status==='done'&&r.action==='trash'));
-    add('Цены изменены',state.rows.filter(r=>r.status==='done'&&r.action==='price'));
+    add('Цена и название',state.rows.filter(r=>r.status==='done'&&r.action==='price'));
     add('Без изменений',state.rows.filter(r=>r.status==='unchanged'));
     add('Приватные',state.rows.filter(r=>r.status==='done'&&r.action==='private'));
     add('Не найдено',state.rows.filter(r=>r.status==='not_found'));
@@ -1420,48 +1470,31 @@
       const editor=fastEditor(row,doc);
       const payload=fastPayload(row,editor);
       if(row.action==='price'){
-        const clearSale=row.clearSale!==false;
+        const setPrice=doesPrice(row),clearSale=doesSale(row),newName=doesName(row)?titleText(row.newName):'';
         const field=editor.form.querySelector('#_regular_price');
         const sale=editor.form.querySelector('#_sale_price');
-        if(!field||field.disabled||field.name!=='_regular_price')
+        const title=editor.form.querySelector('input[name="post_title"]');
+        if(setPrice&&(!field||field.disabled||field.name!=='_regular_price'))
           throw new Error('Отсутствует редактируемое поле _regular_price.');
         if(clearSale&&(!sale||sale.disabled||sale.name!=='_sale_price'))
           throw new Error('Отсутствует редактируемое поле _sale_price; изменение цены остановлено.');
-        if(!Number.isSafeInteger(row.cents)||!row.price)
-          throw new Error('В Excel нет корректной цены.');
-        row.before=clean(field.value);
+        if(newName&&(!title||title.disabled))
+          throw new Error('Отсутствует редактируемое поле названия post_title; изменение остановлено.');
+        const taskError=rowTaskError(row);
+        if(taskError)throw new Error(taskError);
+        row.before=clean(field?.value);
         row.saleBefore=clean(sale?.value);
-        const newName=titleText(row.newName);
-        let nameMatches=true;
-        if(newName){
-          const title=editor.form.querySelector('input[name="post_title"]');
-          if(!title||title.disabled)
-            throw new Error('Отсутствует редактируемое поле названия post_title; изменение остановлено.');
-          row.nameBefore=clean(title.value);
-          nameMatches=sameTitle(row.nameBefore,newName);
-        }
-        let regularMatches=false;
-        try{regularMatches=parseRegularPrice(row.before).cents===row.cents;}
-        catch{/* allow replacing a blank existing price */}
-        if(regularMatches&&(!clearSale||!row.saleBefore)&&nameMatches){
+        if(newName)row.nameBefore=clean(title.value);
+        const cmp=priceCompare(row,row.before,row.saleBefore,row.nameBefore,doc);
+        if(cmp.noop){
           row.after=row.before;row.saleAfter=row.saleBefore;
           if(newName)row.nameAfter=row.nameBefore;
-          return fastFinish(row,'unchanged','Regular price уже '+row.before+
-            (clearSale?', Sale price пустая':'')+(newName?', название уже «'+newName+'»':'')+
-            '. Update не требуется.',performance.now()-started);
+          return fastFinish(row,'unchanged',unchangedText(row),performance.now()-started);
         }
-        if(newName&&!nameMatches){
-          payload.set('post_title',newName);
-          fastLog('info','Поток '+worker+' · ID '+row.id+': название «'+(row.nameBefore||'(пусто)')+'» → «'+newName+'».',row);
-        }
-        const sep=priceDecimal(doc);
-        const value=formatPrice(row.cents,sep||',');
-        payload.set('_regular_price',value);
+        if(setPrice)payload.set('_regular_price',cmp.value);
         if(clearSale)payload.set('_sale_price','');
-        fastLog('info','Поток '+worker+' · ID '+row.id+': Regular price '+
-          (row.before||'(пусто)')+' → '+value+
-          (clearSale?'; Sale price '+(row.saleBefore||'(пусто)')+' → (пусто)':'; Sale price не меняется')+
-          '. Разделитель копеек: «'+(sep||'не найден, запятая')+'».',row);
+        if(newName&&!cmp.nameMatches)payload.set('post_title',newName);
+        fastLog('info','Поток '+worker+' · ID '+row.id+': '+planText(row,cmp),row);
       }else if(row.action==='private'){
         const info=privateVisibility(doc);
         if(info.isPrivate)
@@ -1481,10 +1514,7 @@
       fastLog('info','ID '+row.id+': Update отправлен; сверяем результат.',row);
       const confirmation=await fastVerifySaved(row,res,row.action);
       if(confirmation.confirmed)
-        fastFinish(row,'done',row.action==='price'?
-          'Regular price сохранена: '+(row.before||'(пусто)')+' → '+
-            (row.after||row.price)+(row.clearSale!==false?'; Sale price очищена'+
-            (row.saleBefore?' (была '+row.saleBefore+')':''):'')+nameDone(row)+'.':
+        fastFinish(row,'done',row.action==='price'?'Сохранено: '+priceDoneText(row):
           'Visibility Private подтверждена после Update.',
           performance.now()-started);
       else fastFinish(row,'unconfirmed','Update выполнен, но сохранение не подтверждено: '+
@@ -1551,14 +1581,14 @@
       return toast('У очереди не выбрано действие. Загрузите Excel заново.');
     const ready=state.rows.filter(r=>r.status==='pending');
     if(!ready.length)return toast('Нет ожидающих товаров. Загрузите новый Excel или нажмите «Повторить ошибки».');
-    if(state.action==='price'&&ready.some(r=>!r.price||!Number.isSafeInteger(r.cents)))
-      return toast('В очереди есть товары без корректной цены.');
+    if(state.action==='price'&&ready.some(r=>rowTaskError(r)))
+      return toast('В очереди есть товары без корректной цены или названия.');
     const ok=await ask({title:one?'Быстрый тест на одном товаре':'Запустить быструю обработку?',danger:state.action==='trash',
       ok:one?'Проверить 1 товар':'Запустить',
       html:'<p>Сайт: <b>'+esc(DOMAIN)+'</b><br>Действие: <b>'+esc(actionName(state.action))+'</b><br>'+
         (one?'Товар: <b>'+esc(ready[0].foundName||'ID '+ready[0].id)+'</b>':
           'Товаров: <b>'+ready.length+'</b> · параллельных запросов: <b>'+state.settings.workers+'</b>')+'</p>'+
-        (state.action==='price'?'<p>Sale price: <b>'+(state.clearSale?'будет очищена':'не меняется')+'</b>'+renameNote()+'</p>':'')+
+        (state.action==='price'?priceNote():'')+
         (!one&&!state.tested?'<p class="warn">Вы ещё не делали тест на одном товаре. Рекомендуем сначала нажать «Тест: 1 товар».</p>':'')+
         '<p><small>Быстрый режим: карточки не открываются, изменения отправляются запросами прямо из этой вкладки.</small></p>'});
     if(!ok||fastActive.size||busy||moving||state.running)return;
@@ -1692,7 +1722,7 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
 `;
   const HELP_HTML=`
 <details class="hi" open><summary>Как начать — 5 шагов</summary><ol>
-<li><b>Действие.</b> Во вкладке «Импорт» выберите: в корзину, сделать приватным или изменить цену.</li>
+<li><b>Действие.</b> Во вкладке «Импорт» выберите: в корзину, сделать приватным или «Цена / название».</li>
 <li><b>Файл.</b> Скачайте шаблон Excel, заполните и перетащите его в панель. Нажмите «Загрузить в очередь».</li>
 <li><b>Проверка.</b> «🔍 Проверить на сайте» — скрипт только читает карточки и показывает «сейчас → станет». Ненайденные товары сразу помечаются.</li>
 <li><b>Тест.</b> «Тест: 1 товар» — обработается один товар. Откройте его на сайте и убедитесь, что всё верно.</li>
@@ -1701,12 +1731,12 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
 <li>Первая строка — заголовки. Обязательна колонка <b>product_link</b> — ссылка на редактор товара: <code>https://сайт/wp-admin/post.php?post=12345&amp;action=edit</code>.</li>
 <li>Вместо ссылки можно дать колонку <b>ID</b> с номером товара — ссылка соберётся сама.</li>
 <li>Для изменения цены нужна колонка <b>price</b> (или «цена»). Подходят 18,60 · 18.60 · €18,60 · 1 299,00. Колонку цены можно выбрать вручную.</li>
-<li>Вместе с ценой можно заменить <b>название</b> товара: колонка <b>name</b> (или «название», title). Пустая ячейка — название этого товара не меняется. Колонку можно выбрать вручную или указать «Не менять название».</li>
+<li>Действие «Цена / название»: отметьте <b>Менять цену</b>, <b>Менять название</b> или оба. Название берётся из колонки <b>name</b> (или «название», title). Пустая ячейка названия — название этого товара не меняется; если отмечены оба пункта, пустая ячейка цены — меняется только название.</li>
 <li>Строки со ссылками на другой сайт, без ID и повторы одного товара пропускаются — их видно в фильтре «Пропущено».</li></ul></details>
 <details class="hi"><summary>Что делает каждое действие</summary><ul>
 <li><b>В корзину</b> — кнопка Move to Trash в карточке. Товар можно восстановить из корзины WordPress.</li>
 <li><b>Сделать приватным</b> — Visibility: Private → Update. Товар пропадает с витрины, но остаётся в админке.</li>
-<li><b>Изменить цену</b> — Regular price (и название, если есть колонка name) из Excel → Update. Галочка «Очищать Sale price» убирает скидочную цену; без галочки скидка не трогается. Разделитель копеек (запятая или точка) скрипт берёт из настроек WooCommerce сайта.</li>
+<li><b>Цена / название</b> — Regular price и/или название из Excel → Update. Галочка «Очищать Sale price» убирает скидочную цену; без галочки скидка не трогается. Разделитель копеек (запятая или точка) скрипт берёт из настроек WooCommerce сайта.</li>
 <li>Если товар уже в нужном состоянии, Update не нажимается — статус «Без изменений» / «Выполнено».</li></ul></details>
 <details class="hi"><summary>Отдельная вкладка</summary><p>Кнопка «⧉ Отдельная вкладка» в шапке открывает панель в своей вкладке на весь экран. В заголовке этой вкладки виден прогресс, например «[45/200]». Пока она открыта, на остальных страницах wp-admin панель свёрнута в кнопку «открыт в отдельной вкладке» и не мешает работать. Закрыли отдельную вкладку — через несколько секунд всё возвращается как было.</p></details>
 <details class="hi"><summary>Режимы: совместимый и быстрый</summary><ul>
@@ -1781,8 +1811,8 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
       ['Колонка','Что писать','Когда нужна'],
       ['product_link','Ссылка на редактор товара: откройте товар в админке и скопируйте адрес (…/wp-admin/post.php?post=12345&action=edit)','Всегда (или колонка ID)'],
       ['ID','Вместо product_link можно дать номер товара — число из адреса post=12345. Назовите колонку ID','Если нет ссылок'],
-      ['price','Новая Regular price: 18,60 или 18.60, можно со знаком €. Не больше 2 знаков после запятой','Только для действия «Изменить цену»'],
-      ['name','Новое название товара. Пустая ячейка — название не меняется. Колонку можно удалить','По желанию, вместе с «Изменить цену»'],
+      ['price','Новая Regular price: 18,60 или 18.60, можно со знаком €. Не больше 2 знаков после запятой','«Цена / название» с галочкой «Менять цену»'],
+      ['name','Новое название товара. Пустая ячейка — название не меняется','«Цена / название» с галочкой «Менять название»'],
       [],
       ['Примеры на листе «Товары» замените своими данными. Для «В корзину» и «Сделать приватным» колонки price и name можно удалить.'],
       ['Одна строка — один товар. Повторы и ссылки на другой сайт скрипт пропустит и покажет в фильтре «Пропущено».']]);
@@ -1900,13 +1930,17 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
       '<h4 class="step">Шаг 1. Что сделать с товарами</h4><div class="choices">'+
       '<label class="choice" data-choice="trash"><input type="radio" name="act" value="trash"><b>В корзину</b><small>Move to Trash. Товар можно восстановить из корзины WordPress.</small></label>'+
       '<label class="choice" data-choice="private"><input type="radio" name="act" value="private"><b>Сделать приватным</b><small>Visibility: Private. Пропадёт с витрины, останется в админке.</small></label>'+
-      '<label class="choice" data-choice="price"><input type="radio" name="act" value="price"><b>Изменить цену</b><small>Regular price из колонки цены в Excel; по желанию и название из колонки name.</small></label></div>'+
+      '<label class="choice" data-choice="price"><input type="radio" name="act" value="price"><b>Цена / название</b><small>Regular price из колонки price и/или название из колонки name.</small></label></div>'+
+      '<div class="hidden" id="priceWhat"><label class="check"><input type="checkbox" id="doPrice"> <b>Менять цену</b>'+
+      '<small>Regular price из колонки цены.</small></label>'+
+      '<label class="check"><input type="checkbox" id="doName"> <b>Менять название</b>'+
+      '<small>Название товара из колонки name. Пустая ячейка — название этого товара не меняется. Если отмечены оба пункта, пустая ячейка цены — меняется только название.</small></label></div>'+
       '<label class="check hidden" id="saleWrap"><input type="checkbox" id="clearSale"> <b>Очищать Sale price</b> (цену со скидкой)'+
       '<small>С галочкой у товара убирается скидка и действует только новая цена. Без галочки Sale price не меняется.</small></label>'+
       '<h4 class="step">Шаг 2. Файл Excel</h4>'+
       '<div class="tools"><button id="template">↓ Скачать шаблон Excel</button></div>'+
       '<div class="drop" id="drop"><label for="file">Выбрать Excel / CSV</label><input type="file" id="file" accept=".xlsx,.xls,.csv" hidden>'+
-      '<small>или перетащите файл сюда · колонки: product_link (или ID), price — для цены, name — новое название (по желанию)</small><small id="filename">Файл не выбран</small></div>'+
+      '<small>или перетащите файл сюда · колонки: product_link (или ID), price — новая цена, name — новое название</small><small id="filename">Файл не выбран</small></div>'+
       '<div class="hidden" id="mapping"><div class="mapping"><label for="sheet">Лист Excel</label><select id="sheet"></select>'+
       '<label>Товары</label><strong id="linkColumn">—</strong>'+
       '<label id="priceColumnWrap" class="hidden" for="priceColumn">Колонка цены</label>'+
@@ -2017,6 +2051,8 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
       fillMapping();render();
     });
     $('#clearSale').onchange=e=>{draftClearSale=e.target.checked;sessionStorage.setItem(PREFIX+':ui:clearSale',draftClearSale?'1':'0');};
+    $('#doPrice').onchange=e=>{draftDoPrice=e.target.checked;sessionStorage.setItem(PREFIX+':ui:doPrice',draftDoPrice?'1':'0');fillMapping();render();};
+    $('#doName').onchange=e=>{draftDoName=e.target.checked;nameTouched=true;fillMapping();render();};
     $('#start').onclick=()=>start(false);
     $('#one').onclick=()=>start(true);
     $('#stop').onclick=stop;
@@ -2120,12 +2156,14 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
         '<td><span class="title" title="'+esc(r.foundName||r.productLink||'—')+'">'+esc(r.foundName||('Товар ID '+(r.id||'—')))+
         '</span><small>'+esc(r.productLink||'')+'</small>'+
         (r.status==='pending'?checkText(r):'')+
-        (r.action==='price'&&r.status!=='pending'&&(r.before||r.after)?'<small>Цена: '+esc(r.price||r.rawPrice||'—')+
-          ' · было: '+esc(r.before||'—')+' · стало: '+esc(r.after||'—')+
-          (r.clearSale!==false?' · Sale price: '+esc(r.saleBefore||'пусто')+' → '+esc(r.saleAfter??'—'):'')+
-          (r.newName&&(r.nameBefore||r.nameAfter)?'<br>Название: '+esc(r.nameBefore||'—')+' → '+esc(r.nameAfter||'—'):'')+'</small>':
-          (r.action==='price'&&!r.check&&!(r.before||r.after)&&!['skipped','not_found'].includes(r.status)?'<small>Новая цена: '+esc(r.price||r.rawPrice||'—')+
-            (r.newName?' · новое название: '+esc(r.newName):'')+'</small>':''))+
+        (r.action==='price'&&r.status!=='pending'&&(r.before||r.after||r.nameBefore||r.nameAfter)?'<small>'+
+          [doesPrice(r)?'Цена: '+esc(r.price||r.rawPrice||'—')+' · было: '+esc(r.before||'—')+' · стало: '+esc(r.after||'—')+
+            (doesSale(r)?' · Sale price: '+esc(r.saleBefore||'пусто')+' → '+esc(r.saleAfter??'—'):''):'',
+           doesName(r)&&(r.nameBefore||r.nameAfter)?'Название: '+esc(r.nameBefore||'—')+' → '+esc(r.nameAfter||'—'):'']
+            .filter(Boolean).join('<br>')+'</small>':
+          (r.action==='price'&&!r.check&&!(r.before||r.after)&&!['skipped','not_found'].includes(r.status)?'<small>'+
+            [doesPrice(r)?'Новая цена: '+esc(r.price||r.rawPrice||'—'):'',doesName(r)?'новое название: '+esc(r.newName):'']
+              .filter(Boolean).join(' · ')+'</small>':''))+
         (r.message?'<small>'+esc(r.message)+'</small>':'')+'</td>'+
         '<td><span class="badge '+(statuses[r.status]||'neutral')+'">'+esc(rowLabel(r))+
         '</span></td></tr>'
@@ -2253,7 +2291,8 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
       state.running?
       actionName(row?.action||state.action)+' · товар ID '+(row?.id||'—')+' · '+(labels[row?.status]||'открытие')+(eta?' · осталось '+eta:''):
       state.rows.length?(state.paused&&pending?'Пауза · ':'')+(state.filename||'Очередь')+' · '+actionName(state.action)+
-        (state.action==='price'?' · Sale price '+(state.clearSale?'очищается':'не меняется'):'')+' · ожидают: '+pending:
+        (state.action==='price'?(state.doPrice===false?' · только название':state.doName?' · цена и название':' · только цена')+
+          (state.doPrice!==false?' · Sale price '+(state.clearSale?'очищается':'не меняется'):''):'')+' · ожидают: '+pending:
       'Очередь пуста — начните с вкладки «Импорт»';
     $('#dot').classList.toggle('run',!!state.running||!!checkJob);
     const hasPending=nextPending()>=0||!!(row&&!TERMINAL.has(row.status))||fastActive.size>0;
@@ -2275,9 +2314,12 @@ details.hi summary{cursor:pointer;font-weight:700;color:#263d5c}details.hi p,det
     // Import step
     $$('.choice').forEach(c=>c.classList.toggle('on',c.dataset.choice===draftAction));
     $$('input[name="act"]').forEach(r=>{r.checked=r.value===draftAction;});
-    $('#saleWrap').classList.toggle('hidden',draftAction!=='price');
+    $('#priceWhat').classList.toggle('hidden',draftAction!=='price');
+    $('#doPrice').checked=draftDoPrice;$('#doName').checked=draftDoName;
+    $('#saleWrap').classList.toggle('hidden',draftAction!=='price'||!draftDoPrice);
     $('#clearSale').checked=draftClearSale;
-    $('#load').disabled=state.running||busy||fastActive.size>0||!!checkJob||!book||excelColumn<0||!ACTIONS.includes(draftAction)||(draftAction==='price'&&priceColumn<0);
+    $('#load').disabled=state.running||busy||fastActive.size>0||!!checkJob||!book||excelColumn<0||!ACTIONS.includes(draftAction)||
+      (draftAction==='price'&&((!draftDoPrice&&!draftDoName)||(draftDoPrice&&priceColumn<0)||(draftDoName&&nameColumn<0)));
     $('#load').textContent=!ACTIONS.includes(draftAction)?'Сначала выберите действие (шаг 1)':
       state.rows.length?'Загрузить в очередь (заменит текущую)':'Загрузить в очередь';
     $('#reset').disabled=state.running||busy||fastActive.size>0||!!checkJob;
