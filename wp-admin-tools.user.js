@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        WP Admin Панель для ЧБ
 // @namespace    https://github.com/blackowl0192/script_folder
-// @version      2.1.0
+// @version      2.1.1
 // @description  Единая панель для WP Admin: добавление юзера в БД, редактирование ордера ЧБ, редактирование ЛОГ. Отдельная вкладка, подсказки по страницам, управление сайтами без правки кода.
 // @author       Black Owl
 // @match        *://*/wp-admin/*
@@ -1898,16 +1898,18 @@
       // 16.09.2026 via Payment by card
       // September 22, 2026 via Payment by card
       // May 18, 2026 via Bank card
-      const isOrderTotalsPaymentRow =
-        el.closest('table.wc-order-totals') &&
-        /\bvia\s+(?:Payment\s+by\s+card|Bank\s+card)\s*$/i.test(text);
+      const paymentRow = el.closest('table.wc-order-totals');
 
-      if (isOrderTotalsPaymentRow) {
-        const tableRow = el.closest('tr');
-        if (tableRow) tableRow.remove();
-        else el.remove();
-        return;
-      }
+if (paymentRow) {
+  paymentRow.querySelectorAll('tr').forEach(row => {
+    const description = row.querySelector('td:first-child span.description');
+    const emptyCell = row.querySelector('td[colspan="2"]');
+
+    if (description && emptyCell) {
+      row.remove();
+    }
+  });
+}
 
       if (/Payment\s+via/i.test(text)) {
         el.textContent = text.replace(/Payment\s+via[\s\S]*$/i, paymentText);
